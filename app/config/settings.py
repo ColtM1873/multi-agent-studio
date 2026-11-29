@@ -147,6 +147,10 @@ class Settings(BaseModel):
     # 消息发送框（输入框）始终不渲染。纯前端渲染开关，不参与图编译，无需 invalidate_all。
     # 默认开启。
     render_user_message_math: bool = True
+    # 渲染用户消息里的加粗记号（**xxx**）：只在流式回显 / 历史浏览 / 消息目录里
+    # 把 **…** 渲染成粗体，其余 markdown（标题、列表、代码等）一律不渲染，
+    # 避免破坏界面整齐。消息发送框始终不渲染。纯前端开关，不参与图编译。默认开启。
+    render_user_message_bold: bool = True
     # 历史浏览时各板块默认展开/折叠
     reasoning_expanded: bool = True
     tool_call_expanded: bool = False

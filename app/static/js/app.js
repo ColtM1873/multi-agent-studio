@@ -373,6 +373,8 @@ const I18N_EN = {
   "进阶设置": "Advanced settings",
   "聊天界面": "Chat interface",
   "消息列表可缩放": "Resizable message list",
+  "渲染用户消息中的加粗记号": "Render bold markers in user messages",
+  "开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。": "When enabled (default), **bold** markers in user messages are rendered as bold in the live echo, history view and message directory; other markdown (headings, lists, code, ...) is never rendered, so the layout stays tidy. Only the ** form is supported; __ is left as plain text to avoid mangling identifiers such as __init__.",
   "消息目录单条多行显示": "Multi-line entries in message directory",
   "开启后（默认），「消息目录」里每条用户消息保留原有的分行结构，单行过长也会自动折行；最多显示的行数见下一项，超出的内容在最后一行末尾显示省略号（不会另起一行）。关闭后恢复成单行摘要：整条消息折成一行，按抽屉宽度用省略号截断。": "When enabled (default), each user message in the Message directory keeps its original line breaks, and long lines wrap automatically. The maximum number of lines is set by the next option; anything beyond it is truncated with an ellipsis at the end of the last line (no extra line is added). When disabled, entries go back to a single-line summary: the whole message is flattened into one line and truncated with an ellipsis based on the drawer width.",
   "消息目录单条 最多显示行数": "Max lines per directory entry",
@@ -2883,6 +2885,20 @@ function aggressiveMathEnabled() { return !!(settingsCache && settingsCache.aggr
 function userMsgMathEnabled() {
   return !!(settingsCache && settingsCache.render_user_message_math);
 }
+/* 用户消息里的加粗记号（**xxx**）：只渲染这一种 markdown（标题 / 列表 / 代码等
+   一律不渲染，避免破坏界面整齐）。开关默认开启。 */
+function userMsgBoldEnabled() {
+  return !!(settingsCache && settingsCache.render_user_message_bold);
+}
+/* 用户消息的「纯文本段」输出：整体 esc（HTML 安全）后把 **…** 换成 <strong>，
+   最后把换行转成 <br>。加粗允许跨行（markdown 语义），也允许跨公式——公式在
+   正文里先被替换成占位符，所以 `**a $x$ b**` 能整体加粗。__x__ 刻意不处理
+   （与 Python 的 __init__ 这类标识符冲突）。 */
+function formatUserPlainText(text) {
+  let out = esc(text);
+  if (userMsgBoldEnabled()) out = out.replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
+  return out.replace(/\n/g, "<br>");
+}
 /* 扫描围栏代码块区间：行首（≤3 空格）开启、同字符且不短于开启才能闭合（与
    splitFencedCode 的 CommonMark 规则一致）。未闭合的围栏不返回区间（按普通文本处理）。
    额外给出围栏行的精确范围（openEnd / closeStart / closeEnd），供激进模式「去壳」时
@@ -3079,31 +3095,37 @@ function msgDirectoryItemLabel(raw, multi, emptyText) {
    多行公式（\\ / aligned 等）回退为原文，避免撑破单行目录项。 */
 function renderUserMsgText(text, inlineOnly) {
   const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
-  if (!userMsgMathEnabled() || !md) return esc(raw).replace(/\n/g, "<br>");
+  if (!userMsgMathEnabled() || !md) return formatUserPlainText(raw);
   const { segs, drops } = findUserMathSegments(raw);
-  if (!segs.length && !drops.length) return esc(raw).replace(/\n/g, "<br>");
+  if (!segs.length && !drops.length) return formatUserPlainText(raw);
   // 把「公式片段」和「要删掉的片段（激进去壳）」按原文位置合并成一条事件流
   const marks = [];
   for (const d of drops) marks.push({ start: d.start, end: d.end, drop: true });
   for (const sg of segs) marks.push({ start: sg.start, end: sg.end, seg: sg });
   marks.sort((a, b) => a.start - b.start);
   const renderLimit = inlineOnly ? DIR_LABEL_MATH_CHARS : Infinity;
-  let out = "", pos = 0;
+  // 公式先渲染成 HTML、正文里先用占位符占位：这样加粗记号可以跨公式配对
+  // （**a $x$ b** 整体加粗），最后再统一还原公式 HTML（与 autodetectMath 同一套路）。
+  const formulas = [];
+  let body = "", pos = 0;
   for (const mk of marks) {
     if (mk.start < pos) continue;
-    out += esc(raw.slice(pos, mk.start)).replace(/\n/g, "<br>");
+    body += esc(raw.slice(pos, mk.start));
     if (!mk.drop) {
       if (mk.start >= renderLimit || (inlineOnly && isMultiLineTex(mk.seg.tex))) {
         // 单行摘要里不排多行公式 / 不再渲染过长消息尾部的公式：保留原文，交给 CSS 省略号截断
-        out += esc(raw.slice(mk.start, mk.end)).replace(/\n/g, "<br>");
+        body += esc(raw.slice(mk.start, mk.end));
       } else {
-        out += renderTexHtml(mk.seg.tex, !inlineOnly && mk.seg.display);
+        body += "\u0002" + formulas.length + "\u0002";
+        formulas.push(renderTexHtml(mk.seg.tex, !inlineOnly && mk.seg.display));
       }
     }
     pos = mk.end;
   }
-  out += esc(raw.slice(pos)).replace(/\n/g, "<br>");
-  return out;
+  body += esc(raw.slice(pos));
+  if (userMsgBoldEnabled()) body = body.replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
+  body = body.replace(/\u0002(\d+)\u0002/g, (m, i) => formulas[+i] || "");
+  return body.replace(/\n/g, "<br>");
 }
 /* 后端历史渲染把用户消息输出成 <blockquote class="user-msg-quote">转义文本</blockquote>
    （换行是 <br>）。这里把它还原成原文，再按上面的规则重新渲染公式；其它结构一律不动。 */
@@ -5129,6 +5151,10 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("聊天界面")}</div>
       <div class="switch-row">
+        <span class="sw-label">🅱️ ${t("渲染用户消息中的加粗记号")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_user_msg_bold" ${s.render_user_message_bold !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row">
         <span class="sw-label">🗂️ ${t("消息列表可缩放")} <i class="info-icon">!<span class="tip">${t("开启后，会话页「消息目录」面板可拖动左边缘调整宽度（右边缘固定对齐「消息目录」按钮），消息超过三条时下边缘也可拖动调整高度；大小按窗口比例记忆，关闭后面板恢复固定宽度。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_msg_drawer_resize" ${s.msg_drawer_resizable !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -5211,6 +5237,7 @@ async function openAdvancedSettings() {
         browser_interactive_english: mask.querySelector("#adv_browser_interactive_english").checked, // BID084
         search_memory_threshold: clamp01(mask.querySelector("#adv_search_threshold").value, 0.5),
         attach_memory_threshold: clamp01(mask.querySelector("#adv_attach_threshold").value, 0.7),
+        render_user_message_bold: mask.querySelector("#adv_user_msg_bold").checked,
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
         msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
         msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
