@@ -2720,6 +2720,21 @@ function isBareMathOp(c, aggressive) {
   if (aggressive && /[−≈≠≤≥±×÷⋅Σ∑∫∏∐]/.test(c)) return true;
   return false;
 }
+/* 需要参数的 LaTeX 命令。`\mathcal D`、`\sqrt 2` 这类「命令 + 空格 + 参数」的写法如果在
+   空格处截断，KaTeX 会因为缺参数把命令原样画出来（正文色，但用户看到的就是 `\mathcal`
+   这串反斜杠），所以这些命令要跨过空格把参数一起纳入公式。 */
+const LATEX_ARG_CMDS = "mathcal|mathbb|mathbf|mathrm|mathit|mathsf|mathtt|text|operatorname|sqrt|hat|bar|vec|tilde|dot|ddot|overline|underline|widehat|widetilde|left|right|big|Big|bigg|Bigg|pmod|bmod";
+/* 二元运算符类的命令：`\cdot v_j(x)` 里命令后的空格不是断点，公式应当继续。 */
+const LATEX_BINOP_CMDS = "cdot|times|div|pm|mp|ast|star|circ|bullet|cup|cap|setminus|oplus|otimes|odot|wedge|vee|land|lor|leq|geq|neq|approx|equiv|simeq|cong|propto|subset|supset|subseteq|supseteq|in|notin|ni|to|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|mapsto|implies|iff|prec|succ|parallel|perp|mid";
+const LATEX_CONT_CMD_RE = new RegExp("^\\\\(?:" + LATEX_ARG_CMDS + "|" + LATEX_BINOP_CMDS + ")$");
+/* k 位置起是不是一个「英文单词」（≥2 个小写字母，且后面不是 _ ^ { ( [ 数字这类数学续接）：
+   命令后空格续接时遇到普通单词就停下（`x \in support` 不该把 support 吃进公式）。 */
+function isPlainWordAt(s, k) {
+  let j = k;
+  while (j < s.length && /[a-z]/.test(s[j])) j++;
+  if (j - k < 2) return false;
+  return !/[_\^{(\[0-9]/.test(s[j] || "");
+}
 function bareMathSeedEnd(s, i, aggressive) {
   const c = s[i];
   if (c === undefined) return -1;
@@ -2775,7 +2790,21 @@ function bareMathExpandLeft(s, start, aggressive) {
       while (k > 0 && (s[k] === " " || s[k] === "\t")) k--;
       const leftCh = s[k];
       if (!isBareMathChar(leftCh, aggressive)) break;
-      if (isBareMathOp(leftCh, aggressive) || s[start] === "\\") { start = k; continue; }
+      if (isBareMathOp(leftCh, aggressive)) { start = k; continue; }
+      if (s[start] === "\\") {
+        // 段首是「命令 + 空格 + 操作数」时（如 `\mathcal D`），左侧若是一个英文单词
+        // （≥2 个字母，如 `support of \mathcal D` 里的 `of`）就不要并进公式：否则单词会
+        // 变成数学斜体、还丢掉词间空格。单个字母 / 数字（`a \cdot b`、`2 \sqrt x`）仍合并。
+        let cs = start + 1;
+        while (cs < s.length && /[A-Za-z]/.test(s[cs])) cs++;
+        if (LATEX_CONT_CMD_RE.test(s.slice(start, cs))) {
+          let ws = k;
+          while (ws >= 0 && /[A-Za-z]/.test(s[ws])) ws--;
+          if (k - ws >= 2) break;
+        }
+        start = k;
+        continue;
+      }
     }
     break;
   }
@@ -2808,6 +2837,14 @@ function bareMathExpandRight(s, end, aggressive) {
       const prevOk = isBareMathOp(prev, aggressive);
       const nxtOk = isBareMathOp(nxt, aggressive) || (nxt === "\\" && /[A-Za-z]/.test(s[k + 1] || ""));
       if (prevOk || nxtOk) { end = k; continue; }
+      // 「命令 + 空格 + 操作数」：`\mathcal D` / `\cdot v_j(x)` 不能被空格切开
+      let cs = end - 1;
+      while (cs >= 0 && /[A-Za-z]/.test(s[cs])) cs--;
+      const cmdTail = cs >= 0 && s[cs] === "\\" ? s.slice(cs, end) : "";
+      if (LATEX_CONT_CMD_RE.test(cmdTail) && nxt && /[A-Za-z0-9{[(\\]/.test(nxt) && !isPlainWordAt(s, k)) {
+        end = k;
+        continue;
+      }
     }
     break;
   }
@@ -2865,6 +2902,46 @@ function splitFencedCode(s) {
   if (segStart < lines.length) parts.push({ type: "text", text: lines.slice(segStart).join("\n") });
   return parts;
 }
+/* HTML 块 / 标签整体不进「裸公式识别」：markdown-it 对 HTML 块是原样透传（不做 inline
+   解析），在块内插入 `\(...\)` 永远不会被渲染成公式，只会变成可见的坏文本；更严重的是
+   标签里的 `>`、属性里的字符都是「数学字符」，会被 bareMathExpandLeft/Right 吞进公式，
+   把标签与属性写坏。历史渲染里的用户消息就是 `<div … data-summary="…">` +
+   `<blockquote class="user-msg-quote">` 组成的 HTML 块——一旦开标签被改写，
+   `applyUserMathToHistoryHtml` 的 `(<blockquote class="user-msg-quote…">)` 就匹配不上，
+   整条用户消息漏渲染公式，还会把 `\(`、`\)` 字面量漏到界面上。
+   这里只做「等长遮罩」（把字符换成 \u0001），位置与原文一一对应，裸公式扫描跳过这些区间，
+   最后仍从原始串重建输出，HTML 逐字节不变。 */
+const HTML_BLOCK_TAGS = /^(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)$/i;
+function maskHtmlForBareMath(s) {
+  const chars = s.split("");
+  const MASK = "\u0001";
+  const maskLine = (start, len) => { for (let k = start; k < start + len; k++) chars[k] = MASK; };
+  let pos = 0;
+  let inBlock = false;
+  let prevBlank = true;
+  for (const line of s.split("\n")) {
+    const trimmed = line.trim();
+    if (inBlock) {
+      if (trimmed) maskLine(pos, line.length);
+      else inBlock = false;
+    } else {
+      const m = /^ {0,3}<(\/?)([A-Za-z][A-Za-z0-9-]*)/.exec(line);
+      // 与 markdown-it 的 html_block 规则对齐：块级标签（type 6）与 script/pre/style/textarea
+      // （type 1）可以打断段落；其它「整行只有一个标签」的写法（type 7）只在空行之后开启。
+      const startsBlock =
+        (m && HTML_BLOCK_TAGS.test(m[2])) ||
+        /^ {0,3}<(?:script|pre|style|textarea)\b/i.test(line) ||
+        (prevBlank && /^ {0,3}<(?:\/?[A-Za-z]|!|\?)/.test(line));
+      if (startsBlock) {
+        inBlock = true;
+        maskLine(pos, line.length);
+      }
+    }
+    prevBlank = !trimmed;
+    pos += line.length + 1;
+  }
+  return chars.join("");
+}
 function autodetectMath(text, aggressive) {
   const stash = [];
   const P = "\u0001";
@@ -2892,13 +2969,16 @@ function autodetectMath(text, aggressive) {
   s = s.replace(/_{2,}/g, keep);
   s = s.replace(/~{2,}/g, keep);
 
+  // 裸公式识别只在「非 HTML」区域里进行（scan 是等长遮罩副本，输出仍从 s 重建）。
+  const scan = maskHtmlForBareMath(s);
   const spans = [];
-  for (let i = 0; i < s.length; i++) {
-    const se = bareMathSeedEnd(s, i, aggressive);
+  for (let i = 0; i < scan.length; i++) {
+    const se = bareMathSeedEnd(scan, i, aggressive);
     if (se < 0) continue;
-    const start = bareMathExpandLeft(s, i, aggressive);
-    const end = bareMathExpandRight(s, se, aggressive);
-    if (s.slice(start, end).indexOf(P) !== -1) { i = se - 1; continue; }
+    const start = bareMathExpandLeft(scan, i, aggressive);
+    const end = bareMathExpandRight(scan, se, aggressive);
+    if (start >= end) { i = se - 1; continue; }
+    if (scan.slice(start, end).indexOf(P) !== -1) { i = se - 1; continue; }
     spans.push({ start, end });
     i = end - 1;
   }
