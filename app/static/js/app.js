@@ -379,6 +379,8 @@ const I18N_EN = {
   "开启后（默认），「消息目录」里每条用户消息保留原有的分行结构，单行过长也会自动折行；最多显示的行数见下一项，超出的内容在最后一行末尾显示省略号（不会另起一行）。关闭后恢复成单行摘要：整条消息折成一行，按抽屉宽度用省略号截断。": "When enabled (default), each user message in the Message directory keeps its original line breaks, and long lines wrap automatically. The maximum number of lines is set by the next option; anything beyond it is truncated with an ellipsis at the end of the last line (no extra line is added). When disabled, entries go back to a single-line summary: the whole message is flattened into one line and truncated with an ellipsis based on the drawer width.",
   "消息目录单条 最多显示行数": "Max lines per directory entry",
   "「消息目录单条多行显示」开启时生效：每条用户消息在目录里最多显示几行（含长行自动折行后的行数），默认 3，取值范围 1~20。超出的内容在最后一行末尾显示省略号，不会另起一行。": "Only applies when \"Multi-line entries in message directory\" is enabled: the maximum number of lines shown per user message in the directory (including lines produced by automatic wrapping), default 3, range 1-20. Anything beyond is truncated with an ellipsis at the end of the last line, without adding a new line.",
+  "消息目录小标题居中显示": "Center message directory subtitles",
+  "开启后，消息目录里展开的小标题（该条用户消息之后 AI 回复中的最高一级标题）在能完整显示时居中；关闭时左对齐。默认跟随「消息目录单条多行显示」：多行开启时左对齐（与多行条目风格一致），多行关闭时居中（与单行摘要的居中风格一致）。标题长到需要省略号时始终左对齐。": "When enabled, the expandable subtitles in the message directory (the top-level headings in the AI reply that follows each user message) are centered when they fit on one line; when disabled, they are left-aligned. The default follows \"Multi-line entries in message directory\": left-aligned when multi-line is on (matching the multi-line entry style), centered when it is off (matching the single-line summary style). Subtitles that need an ellipsis always stay left-aligned.",
   "退出编辑模式按钮颜色": "Exit edit mode button color",
   "进入编辑模式后，顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色）。点击色块可自定义，默认与编辑模式徽标一致的绿色。": "Border and text color of the 'Exit edit mode' button in the top bar while in edit mode (background stays white). Click the swatch to customize; the default green matches the edit-mode badge.",
   "开启后，会话页「消息目录」面板可拖动左边缘调整宽度（右边缘固定对齐「消息目录」按钮），消息超过三条时下边缘也可拖动调整高度；大小按窗口比例记忆，关闭后面板恢复固定宽度。": "When enabled, the Message directory panel in the chat view can be resized by dragging its left edge (its right edge stays aligned with the Message directory button); the bottom edge can also be dragged when there are more than three messages. The size is remembered as a share of the window. When disabled, the panel returns to a fixed width.",
@@ -5519,6 +5521,12 @@ async function openSessionPromptModal(currentRef, onSaved) {
 async function openAdvancedSettings() {
   let s;
   try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  // 「消息目录小标题居中显示」的默认值跟随「消息目录单条多行显示」：多行开 → 左对齐（不勾），
+  // 多行关 → 居中（勾）。settings 里存 null / 缺失 = 仍然跟随；存布尔值 = 用户已显式指定。
+  let msgDrawerSubCenterAuto = typeof s.msg_drawer_sub_center !== "boolean";
+  const msgDrawerSubCenterInitial = msgDrawerSubCenterAuto
+    ? s.msg_drawer_multiline === false
+    : s.msg_drawer_sub_center;
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   // BID080：进阶设置新增「浏览器工具解析图片标签」开关（默认关闭）；模板字符串内不能写注释，故在此标注。
@@ -5611,6 +5619,10 @@ async function openAdvancedSettings() {
         <span class="sw-inline"><input type="number" id="adv_msg_drawer_lines" min="1" max="20" step="1" value="${Math.min(20, Math.max(1, parseInt(s.msg_drawer_max_lines, 10) || 3))}"></span>
       </div>
       <div class="switch-row">
+        <span class="sw-label">🧭 ${t("消息目录小标题居中显示")} <i class="info-icon">!<span class="tip">${t("开启后，消息目录里展开的小标题（该条用户消息之后 AI 回复中的最高一级标题）在能完整显示时居中；关闭时左对齐。默认跟随「消息目录单条多行显示」：多行开启时左对齐（与多行条目风格一致），多行关闭时居中（与单行摘要的居中风格一致）。标题长到需要省略号时始终左对齐。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_msg_drawer_sub_center" ${msgDrawerSubCenterInitial ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row">
         <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称只存在本机，不会改动后端 thread 名与历史数据。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_thread_rename" ${s.show_thread_rename_button !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -5651,11 +5663,16 @@ async function openAdvancedSettings() {
   };
   mask.querySelector("#adv_thread_rename").addEventListener("change", syncRenameColorRow);
   syncRenameColorRow();
+  // 「消息目录小标题居中显示」：未显式设置过时，勾选状态跟随「多行显示」（多行开 → 左对齐，
+  // 多行关 → 居中）；用户点了这个开关就变成显式值，保存时写 true/false 而不是 null。
+  const subCenterBox = mask.querySelector("#adv_msg_drawer_sub_center");
+  subCenterBox.addEventListener("change", () => { msgDrawerSubCenterAuto = false; });
   // 「消息目录单条 最多显示行数」只在「消息目录单条多行显示」开启时出现
   const syncMsgDrawerLinesRow = () => {
     const on = mask.querySelector("#adv_msg_drawer_multiline").checked;
     const row = mask.querySelector("#adv_msg_drawer_lines_row");
     if (row) row.style.display = on ? "" : "none";
+    if (msgDrawerSubCenterAuto) subCenterBox.checked = !on;
   };
   mask.querySelector("#adv_msg_drawer_multiline").addEventListener("change", syncMsgDrawerLinesRow);
   syncMsgDrawerLinesRow();
@@ -5687,6 +5704,8 @@ async function openAdvancedSettings() {
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
         msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
         msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
+        // null = 继续跟随「多行显示」的默认（多行开 → 左对齐，多行关 → 居中）
+        msg_drawer_sub_center: msgDrawerSubCenterAuto ? null : subCenterBox.checked,
         show_thread_rename_button: mask.querySelector("#adv_thread_rename").checked,
         thread_rename_button_color: normalizeThreadRenameColor(mask.querySelector("#adv_thread_rename_color").value),
         exit_edit_color: normalizeHexColor(mask.querySelector("#adv_exit_edit_color").value),
@@ -9034,12 +9053,22 @@ function msgDrawerMaxLines() {
   const n = parseInt(settingsCache && settingsCache.msg_drawer_max_lines, 10);
   return (Number.isFinite(n) && n >= 1) ? Math.min(20, n) : 3;
 }
+/* 「消息目录」里展开的小标题（该条用户消息之后 AI 回复中的最高一级标题）是否居中显示。
+   默认跟随「消息目录单条多行显示」：多行开启 → 左对齐（与多行条目的左对齐风格一致），
+   多行关闭 → 居中（与单行摘要的居中风格一致）。用户在进阶设置里显式勾选 / 取消后
+   settingsCache.msg_drawer_sub_center 变成布尔值，不再跟随。 */
+function msgDrawerSubCenterEnabled() {
+  const v = settingsCache ? settingsCache.msg_drawer_sub_center : null;
+  if (typeof v === "boolean") return v;
+  return !msgDrawerMultilineEnabled();
+}
 function closeMsgDrawer(panel) {
   if (!panel) return;
   if (typeof panel._msgDrawerDispose === "function") panel._msgDrawerDispose();
   panel.remove();
 }
 /* 目录项对齐：能完整显示时沿用居中的观感；需要省略号时长项撑满（左对齐）。
+   小标题（可展开的子项）的居中由「消息目录小标题居中显示」设置控制，默认跟随多行开关。
    宽度变化（拖动左缘 / 窗口缩放）或展开子项后都要重新判断。 */
 function syncMsgDrawerLabelAlign(panel) {
   if (!panel) return;
@@ -9054,7 +9083,10 @@ function syncMsgDrawerLabelAlign(panel) {
     const overflow = label.scrollWidth > label.clientWidth + 1;
     item.classList.toggle("msg-drawer-item-center", !overflow);
   });
+  const centerSubs = msgDrawerSubCenterEnabled();
   panel.querySelectorAll(".msg-drawer-sub-item").forEach((el) => {
+    // 关闭居中时一律左对齐（不必量宽度，折叠中的子项也要清掉残留的居中类）
+    if (!centerSubs) { el.classList.remove("msg-drawer-sub-item-center"); return; }
     // 折叠中的子项没有布局盒，量不到宽度，等展开时再判断
     if (el.offsetParent === null) return;
     el.classList.toggle("msg-drawer-sub-item-center", el.scrollWidth <= el.clientWidth + 1);
