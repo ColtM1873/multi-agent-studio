@@ -373,6 +373,10 @@ const I18N_EN = {
   "进阶设置": "Advanced settings",
   "聊天界面": "Chat interface",
   "消息列表可缩放": "Resizable message list",
+  "消息目录单条多行显示": "Multi-line entries in message directory",
+  "开启后（默认），「消息目录」里每条用户消息保留原有的分行结构，单行过长也会自动折行；最多显示的行数见下一项，超出的内容在最后一行末尾显示省略号（不会另起一行）。关闭后恢复成单行摘要：整条消息折成一行，按抽屉宽度用省略号截断。": "When enabled (default), each user message in the Message directory keeps its original line breaks, and long lines wrap automatically. The maximum number of lines is set by the next option; anything beyond it is truncated with an ellipsis at the end of the last line (no extra line is added). When disabled, entries go back to a single-line summary: the whole message is flattened into one line and truncated with an ellipsis based on the drawer width.",
+  "消息目录单条 最多显示行数": "Max lines per directory entry",
+  "「消息目录单条多行显示」开启时生效：每条用户消息在目录里最多显示几行（含长行自动折行后的行数），默认 3，取值范围 1~20。超出的内容在最后一行末尾显示省略号，不会另起一行。": "Only applies when \"Multi-line entries in message directory\" is enabled: the maximum number of lines shown per user message in the directory (including lines produced by automatic wrapping), default 3, range 1-20. Anything beyond is truncated with an ellipsis at the end of the last line, without adding a new line.",
   "退出编辑模式按钮颜色": "Exit edit mode button color",
   "进入编辑模式后，顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色）。点击色块可自定义，默认与编辑模式徽标一致的绿色。": "Border and text color of the 'Exit edit mode' button in the top bar while in edit mode (background stays white). Click the swatch to customize; the default green matches the edit-mode badge.",
   "开启后，会话页「消息目录」面板可拖动左边缘调整宽度（右边缘固定对齐「消息目录」按钮），消息超过三条时下边缘也可拖动调整高度；大小按窗口比例记忆，关闭后面板恢复固定宽度。": "When enabled, the Message directory panel in the chat view can be resized by dragging its left edge (its right edge stays aligned with the Message directory button); the bottom edge can also be dragged when there are more than three messages. The size is remembered as a share of the window. When disabled, the panel returns to a fixed width.",
@@ -510,6 +514,8 @@ const I18N_EN = {
   "模型偶尔不带 $ 或 \\( 分隔符直接输出公式（如 s_{t+1}=f(s_t,a_t)）。开启后自动识别并渲染，适合科研 / 数理场景；日常场景建议关闭，以免误判普通文本。": "Models sometimes output formulas without $ or \\( delimiters (e.g. s_{t+1}=f(s_t,a_t)). When enabled, they are detected and rendered automatically—useful for research/math scenarios. Keep it off in everyday use to avoid misinterpreting plain text.",
   "激进公式渲染": "Aggressive formula rendering",
   "在「裸公式识别」基础上更激进：支持单字符上下标（如 V_φ、V^π）、希腊字母与数学符号，并会把「看起来是公式」的代码块 / 行内代码也渲染成公式。适合数理场景，可能误判普通文本或代码，建议按需开启。": "More aggressive than auto-detecting bare formulas: also supports single-character sub/superscripts (e.g. V_φ, V^π), Greek letters and math symbols, and renders code blocks / inline code that look like formulas. Suited to math-heavy scenarios; may misinterpret plain text or code, so enable as needed.",
+  "渲染用户消息中的公式": "Render formulas in user messages",
+  "开启后，你发送的消息（流式回显与历史浏览）里的公式也会按上面的「裸公式识别 / 激进公式渲染」设置渲染，「消息目录」里的用户消息同步显示渲染效果；消息发送框内始终不渲染。默认开启。": "When enabled, formulas in your own messages (live echo and history browsing) are rendered using the same \"auto-detect bare formulas / aggressive formula rendering\" settings above, and the message directory shows the rendered result too. The message input box is never rendered. Enabled by default.",
   "设为默认": "Set as default",
   "设置已保存": "Settings saved",
   "该子 agent 可用的工具来源；程序不负责启动，需外部自行启动。": "Tool sources available to this sub-agent; the program does not start them—start them externally.",
@@ -2864,6 +2870,272 @@ function autodetectMath(text, aggressive) {
 }
 function bareMathEnabled() { return !!(settingsCache && settingsCache.bare_math_detect); }
 function aggressiveMathEnabled() { return !!(settingsCache && settingsCache.aggressive_math_detect); }
+
+/* ================= 用户消息（HumanMessage）公式渲染 =================
+   需求：流式回显与历史渲染里的用户消息也要渲染公式，渲染方式由「裸公式识别 /
+   激进公式渲染」设置决定；消息发送框（输入框）始终不渲染。
+   - 开关：系统设置 → 公式识别 →「渲染用户消息中的公式」（默认开启）。
+   - 用户消息其余部分保持纯文本：这里**不跑整个 markdown-it**（否则 `*`/`#`/列表/
+     行首缩进都会被当语法，破坏 ID09 的空白保留），只把公式片段交给 KaTeX，
+     其余字符照常 esc()，与原来的纯文本回显等价。
+   - 显式分隔符（$$…$$、\[…\]、\(…\)、$…$）始终渲染（与 renderMd 里的 texmath 一致）；
+     开「裸公式识别」后再识别无分隔符公式；「激进公式渲染」再放宽（含代码块去壳）。 */
+function userMsgMathEnabled() {
+  return !!(settingsCache && settingsCache.render_user_message_math);
+}
+/* 扫描围栏代码块区间：行首（≤3 空格）开启、同字符且不短于开启才能闭合（与
+   splitFencedCode 的 CommonMark 规则一致）。未闭合的围栏不返回区间（按普通文本处理）。
+   额外给出围栏行的精确范围（openEnd / closeStart / closeEnd），供激进模式「去壳」时
+   只删围栏行、保留换行。 */
+function scanFencedRanges(raw) {
+  const ranges = [];
+  const lines = raw.split("\n");
+  let pos = 0, open = null;
+  for (const line of lines) {
+    if (open) {
+      const close = /^( {0,3})(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[2][0] === open.ch && close[2].length >= open.len) {
+        ranges.push({
+          start: open.start,
+          end: pos + line.length,
+          innerStart: open.bodyStart,
+          innerEnd: Math.max(open.bodyStart, pos - 1),
+          openEnd: open.start + open.lineLen,
+          closeStart: pos,
+          closeEnd: pos + line.length,
+        });
+        open = null;
+      }
+    } else {
+      const m = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+      if (m && !(m[2][0] === "`" && m[3].indexOf("`") !== -1)) {
+        open = { ch: m[2][0], len: m[2].length, start: pos, lineLen: line.length, bodyStart: pos + line.length + 1 };
+      }
+    }
+    pos += line.length + 1;
+  }
+  return ranges;
+}
+/* 在用户消息原文里找出所有公式片段，返回 { segs, drops }：
+   - segs：公式片段 [{start, end, tex, display}]（按 start 升序）；
+   - drops：输出时要删掉的区间（激进模式下被「去壳」的围栏行 / 行内代码反引号）。
+   用「等长遮罩」保证扫描位置与原文一一对应：代码块 / 已识别的公式被替换成 \u0001，
+   后续扫描既不会重复识别，也不会跨过它们乱合并。 */
+function findUserMathSegments(raw) {
+  const aggressive = aggressiveMathEnabled();
+  const bare = aggressive || bareMathEnabled();
+  const n = raw.length;
+  const chars = raw.split("");
+  const drops = [];
+  const mask = (a, b) => {
+    const from = Math.max(0, a), to = Math.min(n, b);
+    for (let k = from; k < to; k++) chars[k] = "\u0001";
+  };
+  const drop = (a, b) => {
+    if (b > a) drops.push({ start: a, end: b });
+    mask(a, b);
+  };
+  // 1) 围栏代码块：非激进模式整段跳过；激进模式「像公式」的代码块去壳（只删围栏行）
+  for (const rg of scanFencedRanges(raw)) {
+    const inner = raw.slice(rg.innerStart, rg.innerEnd);
+    if (aggressive && isMathLikeText(inner)) {
+      drop(rg.start, rg.openEnd);
+      drop(rg.closeStart, rg.closeEnd);
+    } else {
+      mask(rg.start, rg.end);
+    }
+  }
+  // 2) 行内代码：与围栏代码同样的策略
+  chars.join("").replace(/`([^`\n]*)`/g, (m, inner, off) => {
+    if (aggressive && isMathLikeText(inner)) {
+      drop(off, off + 1);
+      drop(off + m.length - 1, off + m.length);
+    } else {
+      mask(off, off + m.length);
+    }
+    return m;
+  });
+  const segs = [];
+  const push = (start, end, tex, display) => {
+    segs.push({ start, end, tex, display });
+    mask(start, end);
+  };
+  // 3) 显式分隔符公式：长的先扫（$$ / \[ 之后才是 $ / \(），扫到即遮罩，避免嵌套重识别
+  for (const spec of [
+    { re: /\$\$([\s\S]*?)\$\$/g, display: true },
+    { re: /\\\[([\s\S]*?)\\\]/g, display: true },
+    { re: /\\\(([^\n]*?)\\\)/g, display: false },
+    { re: /\$([^$\n]*?)\$/g, display: false },
+  ]) {
+    const src = chars.join("");
+    src.replace(spec.re, (m, inner, off) => {
+      if (!inner.trim()) return m;
+      if (src.slice(off, off + m.length).indexOf("\u0001") !== -1) return m;
+      push(off, off + m.length, inner, spec.display);
+      return m;
+    });
+  }
+  // 3.5) 保护连续的强调标记（** / __ / ~~）：用户消息按纯文本显示，这些符号本身
+  // 没有 markdown 语义，但绝不能被裸公式识别吞进公式里（否则用户看到的符号会丢）。
+  chars.join("").replace(/\*{2,}|_{2,}|~{2,}/g, (m, off) => {
+    mask(off, off + m.length);
+    return m;
+  });
+  // 4) 裸公式（无分隔符）：复用 autodetectMath 的种子 / 扩展函数，语义与 AI 消息一致
+  if (bare) {
+    const work = chars.join("");
+    const spans = [];
+    for (let i = 0; i < work.length; i++) {
+      const se = bareMathSeedEnd(work, i, aggressive);
+      if (se < 0) continue;
+      const start = bareMathExpandLeft(work, i, aggressive);
+      const end = bareMathExpandRight(work, se, aggressive);
+      if (start >= end) { i = se - 1; continue; }
+      if (work.slice(start, end).indexOf("\u0001") !== -1) { i = se - 1; continue; }
+      spans.push({ start, end });
+      i = end - 1;
+    }
+    spans.sort((a, b) => a.start - b.start);
+    const merged = [];
+    for (const sp of spans) {
+      const last = merged[merged.length - 1];
+      if (last && sp.start <= last.end) last.end = Math.max(last.end, sp.end);
+      else merged.push({ start: sp.start, end: sp.end });
+    }
+    for (const sp of merged) {
+      const seg = raw.slice(sp.start, sp.end);
+      if (!seg.trim()) continue;
+      // 花括号配平校验：不平衡（被截断/未闭合）就不渲染，避免 KaTeX 红色错误框
+      const bareBraces = seg.replace(/\\[{}]/g, "");
+      if ((bareBraces.match(/\{/g) || []).length !== (bareBraces.match(/\}/g) || []).length) continue;
+      push(sp.start, sp.end, cjkToLatexText(seg), false);
+    }
+  }
+  segs.sort((a, b) => a.start - b.start);
+  drops.sort((a, b) => a.start - b.start);
+  return { segs, drops };
+}
+function renderTexHtml(tex, display) {
+  if (window.katex) {
+    try {
+      // 用户自己写的 LaTeX 往往不如模型规范，解析错误是常态：
+      // - errorColor 设为 inherit，KaTeX 的错误渲染不再用红色（默认 #cc0000）；
+      // - strict 设为 ignore，避免在控制台反复教育用户「这样写不合法」。
+      // throwOnError:false 时 KaTeX 会把原始 LaTeX 原样显示出来，这正是期望行为。
+      let html = window.katex.renderToString(tex, {
+        displayMode: !!display,
+        throwOnError: false,
+        errorColor: "inherit",
+        strict: "ignore",
+      });
+      // 错误渲染还会带 title="ParseError: ..." 的悬停提示（等于在教用户怎么写），
+      // 用户消息只需要「允许错误」：去掉这个提示，保留原 LaTeX 文本。
+      html = html.replace(/(<span class="katex-error"[^>]*?)\s+title="[^"]*"/, "$1");
+      return html;
+    } catch (e) {}
+  }
+  return esc(display ? "$$" + tex + "$$" : "$" + tex + "$");
+}
+/* 多行 LaTeX：\\ 换行、\newline / \cr、以及 aligned / array / cases 这类环境。
+   它们在 KaTeX 里会排成多行，放进「消息目录」的单行摘要会把目录项撑高，所以
+   目录场景回退为原文文本（历史区仍正常渲染多行公式）。 */
+function isMultiLineTex(tex) {
+  const s = String(tex || "");
+  if (/\\\\/.test(s)) return true;
+  if (/\\(?:newline|cr)\b/.test(s)) return true;
+  if (/\\begin\s*\{/.test(s)) return true;
+  return false;
+}
+/* 消息目录摘要只渲染前这么多个字符内的公式：目录项是单行 + 省略号，抽屉再宽
+   也显示不了这么多（13px 字体下一行也就百来个字符）；超长用户消息（几千字 +
+   几十个公式）全量 KaTeX 渲染会把目录打开变慢，其余部分保持原文文本即可。 */
+const DIR_LABEL_MATH_CHARS = 800;
+/* 消息目录多行摘要：先把「完全空行」去掉——用户写消息时常用连续回车分组，
+   但目录每项能显示的行数有限，空行会白白占掉行数。
+   · 统一换行符；
+   · 去掉每行行尾空白（含行内只有空格 / 制表符 / 全角空格 / 不换行空格的行，
+     这些行会变成真空行；`[^\S\n]` 排除换行，避免把换行本身吃掉）；
+   · 连续两个及以上换行压成一个（即连续空行只留一个换行）。
+   行首缩进不动，保留原有的结构感。 */
+function compactMsgDirectoryLines(text) {
+  return String(text == null ? "" : text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+$/gm, "")
+    .replace(/\u200b+$/gm, "")
+    .replace(/\n{2,}/g, "\n");
+}
+/* 消息目录每一项的显示文字：
+   - 消息原本有任何字符（哪怕只有空格 / 制表符 / 全角空格）→ 按上面的压缩结果显示；
+     压缩后可能为空，此时目录项仍然保留（显示为空白条目、可点击跳转），
+     不能因为「压成空」就把这一项丢掉；
+   - 只有消息本身完全是空串时，才用「（空消息）」占位。 */
+function msgDirectoryItemLabel(raw, multi, emptyText) {
+  const text = String(raw == null ? "" : raw);
+  if (!text.length) return emptyText || "";
+  return multi ? compactMsgDirectoryLines(text).trim() : text.replace(/\s+/g, " ").trim();
+}
+/* 把一条用户消息的原文渲染成 HTML：公式 → KaTeX，其余 → 纯文本（换行仍是 <br>）。
+   inlineOnly：消息目录那种「必须单行」的场景，把块级公式也按行内渲染，并把
+   多行公式（\\ / aligned 等）回退为原文，避免撑破单行目录项。 */
+function renderUserMsgText(text, inlineOnly) {
+  const raw = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  if (!userMsgMathEnabled() || !md) return esc(raw).replace(/\n/g, "<br>");
+  const { segs, drops } = findUserMathSegments(raw);
+  if (!segs.length && !drops.length) return esc(raw).replace(/\n/g, "<br>");
+  // 把「公式片段」和「要删掉的片段（激进去壳）」按原文位置合并成一条事件流
+  const marks = [];
+  for (const d of drops) marks.push({ start: d.start, end: d.end, drop: true });
+  for (const sg of segs) marks.push({ start: sg.start, end: sg.end, seg: sg });
+  marks.sort((a, b) => a.start - b.start);
+  const renderLimit = inlineOnly ? DIR_LABEL_MATH_CHARS : Infinity;
+  let out = "", pos = 0;
+  for (const mk of marks) {
+    if (mk.start < pos) continue;
+    out += esc(raw.slice(pos, mk.start)).replace(/\n/g, "<br>");
+    if (!mk.drop) {
+      if (mk.start >= renderLimit || (inlineOnly && isMultiLineTex(mk.seg.tex))) {
+        // 单行摘要里不排多行公式 / 不再渲染过长消息尾部的公式：保留原文，交给 CSS 省略号截断
+        out += esc(raw.slice(mk.start, mk.end)).replace(/\n/g, "<br>");
+      } else {
+        out += renderTexHtml(mk.seg.tex, !inlineOnly && mk.seg.display);
+      }
+    }
+    pos = mk.end;
+  }
+  out += esc(raw.slice(pos)).replace(/\n/g, "<br>");
+  return out;
+}
+/* 后端历史渲染把用户消息输出成 <blockquote class="user-msg-quote">转义文本</blockquote>
+   （换行是 <br>）。这里把它还原成原文，再按上面的规则重新渲染公式；其它结构一律不动。 */
+function unescapeUserQuoteHtml(html) {
+  return String(html)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+function applyUserMathToHistoryHtml(html) {
+  if (html.indexOf("user-msg-quote") === -1) return html;
+  const mathOn = userMsgMathEnabled();
+  return html.replace(
+    /(<blockquote class="user-msg-quote[^"]*">)([\s\S]*?)(<\/blockquote>)/g,
+    (m, open, body, close) => {
+      // 记忆附着的按钮在 blockquote 内部最前面，必须原样保留
+      let btn = "";
+      const bm = /^<button\b[\s\S]*?<\/button>/.exec(body);
+      if (bm) { btn = bm[0]; body = body.slice(bm[0].length); }
+      const raw = unescapeUserQuoteHtml(body);
+      // 把原文挂到 blockquote 上：消息目录的「单条多行显示」要保留原始换行，
+      // 而 data-summary 是为单行摘要折过行的，不能再还原。（换行写成 &#10;，
+      // 属性值保持单行源码；浏览器 dataset 读出来仍是换行。）
+      const openTag = open.slice(0, -1) + ` data-user-text="${esc(raw).replace(/\n/g, "&#10;")}">`;
+      if (!raw.trim() || !mathOn) return openTag + btn + body + close;
+      return openTag + btn + renderUserMsgText(raw) + close;
+    }
+  );
+}
 /* ===== 暂不启用：前端「$ 公式守卫」 =====
    背景：曾试图在这里把「明显不是公式」的 `$...$` 转义掉，避免 PDF 转换出的乱码
    （如 `1$#"$`）被 texmath 当公式渲染出 KaTeX ParseError。后经确认：
@@ -2908,9 +3180,12 @@ function guardRawTextTags(s) {
 function renderMd(text) {
   const t = guardRawTextTags(text);
   if (!md) return esc(t);
-  if (aggressiveMathEnabled()) return md.render(autodetectMath(t, true));
-  if (bareMathEnabled()) return md.render(autodetectMath(t, false));
-  return md.render(t);
+  let html;
+  if (aggressiveMathEnabled()) html = md.render(autodetectMath(t, true));
+  else if (bareMathEnabled()) html = md.render(autodetectMath(t, false));
+  else html = md.render(t);
+  // 历史 / 快照 / 子图历史里的用户消息也要渲染公式（纯文本语义不变，只换公式片段）
+  return applyUserMathToHistoryHtml(html);
 }
 
 /* ================= 状态 ================= */
@@ -3921,6 +4196,10 @@ async function openSettings() {
           <span class="sw-label">${t("激进公式渲染")} <i class="info-icon">!<span class="tip">${t("在「裸公式识别」基础上更激进：支持单字符上下标（如 V_φ、V^π）、希腊字母与数学符号，并会把「看起来是公式」的代码块 / 行内代码也渲染成公式。适合数理场景，可能误判普通文本或代码，建议按需开启。")}</span></i></span>
           <label class="toggle"><input type="checkbox" id="set_aggressive_math" ${s.aggressive_math_detect ? "checked" : ""}><span class="track"></span></label>
         </div>
+        <div class="switch-row">
+          <span class="sw-label">${t("渲染用户消息中的公式")} <i class="info-icon">!<span class="tip">${t("开启后，你发送的消息（流式回显与历史浏览）里的公式也会按上面的「裸公式识别 / 激进公式渲染」设置渲染，「消息目录」里的用户消息同步显示渲染效果；消息发送框内始终不渲染。默认开启。")}</span></i></span>
+          <label class="toggle"><input type="checkbox" id="set_user_msg_math" ${s.render_user_message_math !== false ? "checked" : ""}><span class="track"></span></label>
+        </div>
       </div>
       <div class="settings-group">
         <div class="switch-row">
@@ -4089,6 +4368,7 @@ async function openSettings() {
         show_placeholders: mask.querySelector("#set_ph").checked,
         bare_math_detect: mask.querySelector("#set_baremath").checked,
         aggressive_math_detect: mask.querySelector("#set_aggressive_math").checked,
+        render_user_message_math: mask.querySelector("#set_user_msg_math").checked,
         export_html: mask.querySelector("#set_export_html").checked,
         export_html_path: mask.querySelector("#set_export_html_path").value,
         show_local_md_convert_button: mask.querySelector("#set_local_md_convert").checked,
@@ -4853,6 +5133,14 @@ async function openAdvancedSettings() {
         <label class="toggle"><input type="checkbox" id="adv_msg_drawer_resize" ${s.msg_drawer_resizable !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
       <div class="switch-row">
+        <span class="sw-label">🗂️ ${t("消息目录单条多行显示")} <i class="info-icon">!<span class="tip">${t("开启后（默认），「消息目录」里每条用户消息保留原有的分行结构，单行过长也会自动折行；最多显示的行数见下一项，超出的内容在最后一行末尾显示省略号（不会另起一行）。关闭后恢复成单行摘要：整条消息折成一行，按抽屉宽度用省略号截断。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_msg_drawer_multiline" ${s.msg_drawer_multiline !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row" id="adv_msg_drawer_lines_row" style="${s.msg_drawer_multiline !== false ? "" : "display:none;"}">
+        <span class="sw-label">📏 ${t("消息目录单条 最多显示行数")} <i class="info-icon">!<span class="tip">${t("「消息目录单条多行显示」开启时生效：每条用户消息在目录里最多显示几行（含长行自动折行后的行数），默认 3，取值范围 1~20。超出的内容在最后一行末尾显示省略号，不会另起一行。")}</span></i></span>
+        <span class="sw-inline"><input type="number" id="adv_msg_drawer_lines" min="1" max="20" step="1" value="${Math.min(20, Math.max(1, parseInt(s.msg_drawer_max_lines, 10) || 3))}"></span>
+      </div>
+      <div class="switch-row">
         <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称只存在本机，不会改动后端 thread 名与历史数据。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_thread_rename" ${s.show_thread_rename_button !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -4891,6 +5179,14 @@ async function openAdvancedSettings() {
   };
   mask.querySelector("#adv_thread_rename").addEventListener("change", syncRenameColorRow);
   syncRenameColorRow();
+  // 「消息目录单条 最多显示行数」只在「消息目录单条多行显示」开启时出现
+  const syncMsgDrawerLinesRow = () => {
+    const on = mask.querySelector("#adv_msg_drawer_multiline").checked;
+    const row = mask.querySelector("#adv_msg_drawer_lines_row");
+    if (row) row.style.display = on ? "" : "none";
+  };
+  mask.querySelector("#adv_msg_drawer_multiline").addEventListener("change", syncMsgDrawerLinesRow);
+  syncMsgDrawerLinesRow();
   mask.querySelector("#advSave").onclick = async () => {
     try {
       const clamp01 = (v, def) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : def; };
@@ -4916,6 +5212,8 @@ async function openAdvancedSettings() {
         search_memory_threshold: clamp01(mask.querySelector("#adv_search_threshold").value, 0.5),
         attach_memory_threshold: clamp01(mask.querySelector("#adv_attach_threshold").value, 0.7),
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
+        msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
+        msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
         show_thread_rename_button: mask.querySelector("#adv_thread_rename").checked,
         thread_rename_button_color: normalizeThreadRenameColor(mask.querySelector("#adv_thread_rename_color").value),
         exit_edit_color: normalizeHexColor(mask.querySelector("#adv_exit_edit_color").value),
@@ -8164,6 +8462,15 @@ function saveMsgDrawerGeom(geom, key, side) {
 function msgDrawerResizableEnabled() {
   return !(settingsCache && settingsCache.msg_drawer_resizable === false);
 }
+/* 消息目录里每条用户消息是否多行显示（默认开启）。开启时保留原始分行 + 长行软换行，
+   最多显示 msgDrawerMaxLines() 行，超出部分在最后一行末尾省略。 */
+function msgDrawerMultilineEnabled() {
+  return !(settingsCache && settingsCache.msg_drawer_multiline === false);
+}
+function msgDrawerMaxLines() {
+  const n = parseInt(settingsCache && settingsCache.msg_drawer_max_lines, 10);
+  return (Number.isFinite(n) && n >= 1) ? Math.min(20, n) : 3;
+}
 function closeMsgDrawer(panel) {
   if (!panel) return;
   if (typeof panel._msgDrawerDispose === "function") panel._msgDrawerDispose();
@@ -8174,6 +8481,11 @@ function closeMsgDrawer(panel) {
 function syncMsgDrawerLabelAlign(panel) {
   if (!panel) return;
   panel.querySelectorAll(".msg-drawer-item").forEach((item) => {
+    // 多行显示时始终左对齐（行数由 -webkit-line-clamp 控制，不再做「单行能否放下」的居中判断）
+    if (item.classList.contains("msg-drawer-item--multiline")) {
+      item.classList.remove("msg-drawer-item-center");
+      return;
+    }
     const label = item.querySelector(".msg-drawer-label");
     if (!label) return;
     const overflow = label.scrollWidth > label.clientWidth + 1;
@@ -8448,24 +8760,30 @@ function toggleMsgDrawer(e, opts = {}) {
     });
 
     const headingMap = {};
+    const multi = msgDrawerMultilineEnabled();
+    const maxLines = msgDrawerMaxLines();
     const items = blocks.map((b, i) => {
-      // 目录项读取整条用户消息（后端 data-summary 已把换行折成空格）；
-      // 流式消息没有 data-summary，回退到消息框文本，并排除记忆附着按钮/面板。
-      let raw = b.dataset.summary || "";
+      // 单行模式读 data-summary（后端已把换行折成空格）；多行模式优先读
+      // data-user-text（原文、保留换行；历史渲染写在 blockquote 上，流式写在块上）。
+      // 都没有时（例如编辑模式块）回退到消息框文本，并排除记忆附着按钮/面板。
+      const quoteEl = b.querySelector(".user-msg-quote");
+      let raw = (multi && (b.dataset.userText || (quoteEl && quoteEl.dataset.userText)))
+        || b.dataset.summary || "";
       if (!raw) {
-        const q = b.querySelector(".user-msg-quote");
+        const q = quoteEl;
         if (q) {
           const clone = q.cloneNode(true);
           clone.querySelectorAll(".mem-attach-btn, .mem-attach-panel").forEach((n) => n.remove());
-          // 流式回显用 <br> 表示换行；textContent 不会为它补空白，先换成空格再归一化，
-          // 否则相邻行会粘成一个词（如 "...(2,3,4)]list_a.sort..."）。
-          clone.querySelectorAll("br").forEach((n) => n.replaceWith(" "));
+          // 流式回显用 <br> 表示换行；多行模式还原成换行，单行模式折成空格。
+          clone.querySelectorAll("br").forEach((n) => n.replaceWith(multi ? "\n" : " "));
           raw = clone.textContent || "";
         }
       }
-      // 不再按固定字符数截断：把整段压缩成一行，交给 CSS 按抽屉实际宽度
-      // 做省略号——抽屉拖宽后自然显示更多，长消息不会再「只显示一点」。
-      const label = raw.replace(/\s+/g, " ").trim();
+      // 单行模式：整段压成一行，交给 CSS 省略号（抽屉拖宽后自然显示更多）。
+      // 多行模式：保留原有分行结构，但先去掉完全空行（连续 \n 合成一个），
+      // 行数与省略号由 CSS -webkit-line-clamp 控制。
+      // 只有空格的消息压缩后为空，但目录项必须保留（显示为空白条目）。
+      const label = msgDirectoryItemLabel(raw, multi, t("（空消息）"));
 
       const headings = [];
       aiBlocks.forEach((ai, k) => {
@@ -8480,21 +8798,25 @@ function toggleMsgDrawer(e, opts = {}) {
       });
       const topHeadings = topLevel ? headings.filter(h => parseInt(h.tagName.slice(1), 10) === topLevel) : [];
       if (topHeadings.length) headingMap[i] = topHeadings;
-      return { i, label: label || t("（空消息）"), expandable: topHeadings.length > 0 };
+      return { i, label, expandable: topHeadings.length > 0 };
     });
 
     panel.innerHTML = items.map(({ i, label, expandable }) => {
       const caret = expandable
         ? `<span class="msg-drawer-caret" data-caret="${i}">▸</span>`
         : `<span class="msg-drawer-caret msg-drawer-caret-empty"></span>`;
-      const labelHtml = `<span class="msg-drawer-label">${esc(label)}</span>`;
+      // 多行模式：最多 N 行，超出部分由 -webkit-line-clamp 在最后一行末尾加省略号
+      const labelCls = multi ? "msg-drawer-label msg-drawer-label--multiline" : "msg-drawer-label";
+      const labelStyle = multi ? ` style="-webkit-line-clamp:${maxLines};"` : "";
+      const labelHtml = `<span class="${labelCls}"${labelStyle}>${renderUserMsgText(label, true)}</span>`;
       const subHtml = expandable
         ? `<div class="msg-drawer-sub" data-sub="${i}" style="display:none;">${headingMap[i].map((h, j) => {
             const txt = (h.innerText || "").replace(/\s+/g, " ").trim();
             return `<div class="msg-drawer-sub-item" data-i="${i}" data-h="${j}">${esc(txt)}</div>`;
           }).join("")}</div>`
         : "";
-      return `<div class="msg-drawer-item" data-i="${i}">${caret}${labelHtml}</div>${subHtml}`;
+      const itemCls = multi ? "msg-drawer-item msg-drawer-item--multiline" : "msg-drawer-item";
+      return `<div class="${itemCls}" data-i="${i}">${caret}${labelHtml}</div>${subHtml}`;
     }).join("");
 
     panel.addEventListener("click", (ev) => {
@@ -12654,7 +12976,20 @@ class SessionStream {
       const idn = chatIdentity();
       const memBtn = userMem ? `<button type="button" class="mem-attach-btn" title="${t("查看本条消息自动附着的记忆")}">🔖 ${t("记忆附着")}</button>` : "";
       const memPanel = userMem ? `<div class="mem-attach-panel" hidden>${esc(userMem).replace(/\n/g, "<br>")}</div>` : "";
-      replyEl._userEl.innerHTML = `<div class="user-msg-head">${esc(idn.userIcon)} <strong>${esc(idn.userName)}</strong></div><blockquote class="user-msg-quote${userMem ? " has-mem" : ""}">${memBtn}${esc(userText).replace(/\n/g, "<br>")}</blockquote>${memPanel}`;
+      // 流式用户消息也要渲染公式（与历史渲染同一套开关/规则）；同时把原文压成单行
+      // 记到 data-summary，供「消息目录」读取——否则目录会去 textContent 里取到
+      // KaTeX 的重复文本，公式渲染也就无法同步反映到目录。
+      // 用户消息在整轮流式里不会变化，用签名避免每帧重跑 KaTeX。
+      const userSig = [userText, userMem ? "1" : "0", idn.userIcon, idn.userName,
+        userMsgMathEnabled() ? "1" : "0",
+        bareMathEnabled() ? "1" : "0", aggressiveMathEnabled() ? "1" : "0"].join("\u0001");
+      if (replyEl._userEl._userSig !== userSig) {
+        replyEl._userEl._userSig = userSig;
+        replyEl._userEl.dataset.summary = String(userText).replace(/\s+/g, " ").trim();
+        // 原文（保留换行）：消息目录「单条多行显示」用；历史渲染的块由 renderMd 后处理写同名字段
+        replyEl._userEl.dataset.userText = String(userText);
+        replyEl._userEl.innerHTML = `<div class="user-msg-head">${esc(idn.userIcon)} <strong>${esc(idn.userName)}</strong></div><blockquote class="user-msg-quote${userMem ? " has-mem" : ""}">${memBtn}${renderUserMsgText(userText)}</blockquote>${memPanel}`;
+      }
     }
     for (const seg of this.buffers.segments) {
       if (!seg._el || seg._el.parentElement !== replyEl) {

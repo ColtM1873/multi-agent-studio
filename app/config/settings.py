@@ -142,6 +142,11 @@ class Settings(BaseModel):
     # 激进公式渲染：在裸公式识别基础上支持单字符上下标/希腊字母/数学符号，
     # 并把「看起来是公式」的代码块与行内代码也渲染成公式，默认关闭
     aggressive_math_detect: bool = False
+    # 渲染用户消息（HumanMessage）里的公式：开启后，流式回显与历史浏览里的用户消息
+    # 也按上面的「裸公式识别 / 激进公式渲染」设置渲染公式（消息目录同步显示渲染效果）；
+    # 消息发送框（输入框）始终不渲染。纯前端渲染开关，不参与图编译，无需 invalidate_all。
+    # 默认开启。
+    render_user_message_math: bool = True
     # 历史浏览时各板块默认展开/折叠
     reasoning_expanded: bool = True
     tool_call_expanded: bool = False
@@ -196,6 +201,14 @@ class Settings(BaseModel):
     # 尺寸与位置按视口比例记忆在 localStorage（经 ui_prefs_bridge 落盘到后端），
     # 纯前端展示开关，不参与图编译，无需 invalidate_all。
     msg_drawer_resizable: bool = True
+    # 「消息目录」里每条用户消息是否多行显示（默认开启）：开启后保留用户消息原有
+    # 的分行结构，单行过长也会自动软换行；超出「最多显示行数」的部分在最后一行
+    # 末尾显示省略号（不另起一行）。关闭后恢复成单行摘要（整条折成一行 + 省略号）。
+    # 纯前端展示开关，不参与图编译，无需 invalidate_all。
+    msg_drawer_multiline: bool = True
+    # 多行显示时每条用户消息在目录里最多显示的行数（含长行自动折行后的行数），
+    # 默认 3，取值范围 1~20。仅在上面开关开启时生效。
+    msg_drawer_max_lines: int = 3
     # 进入编辑模式后顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色）。
     # 默认取与编辑模式徽标一致的绿色；纯前端样式设置，不参与图编译。
     exit_edit_color: str = "#16a34a"

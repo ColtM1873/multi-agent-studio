@@ -718,6 +718,14 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 .user-msg-block { margin: 14px 0; }
 .user-msg-head { font-size: 14px; color: #2563eb; font-weight: 700; margin-bottom: 4px; }
 .user-msg-quote { margin: 0; padding: 8px 14px; border-left: 3px solid #93c5fd; background: #eff6ff; border-radius: 0 8px 8px 0; color: var(--text); font-size: var(--md-font-size, 15px); line-height: 1.6; white-space: pre-wrap; }
+/* 用户消息里的公式（人类消息公式渲染）：气泡是 pre-wrap，KaTeX 内部布局需要正常空白；
+   块级公式允许横向滚动，避免长公式撑破气泡 */
+.user-msg-quote .katex { white-space: normal; }
+.user-msg-quote .katex-display { margin: 0.35em 0; overflow-x: auto; overflow-y: hidden; }
+/* 用户自己写的 LaTeX 解析失败是常态：错误渲染（katex-error）不标红，
+   就用正文颜色把原 LaTeX 显示出来，不额外提示、不教育用户 */
+.user-msg-quote .katex-error,
+.msg-drawer-label .katex-error { color: inherit !important; font-family: inherit; }
 /* 记忆附着：按钮贴在用户消息框（蓝色底）最右侧，点击展开本条消息附着的记忆 */
 .mem-attach-btn { float: right; margin: 0 0 4px 10px; font-size: 12px; line-height: 1.4; padding: 2px 8px; border: 1px solid #93c5fd; border-radius: 6px; background: #dbeafe; color: #1d4ed8; cursor: pointer; font-family: inherit; }
 .mem-attach-btn:hover { background: #bfdbfe; }
@@ -1051,6 +1059,23 @@ body.msg-drawer-resizing-bottom { cursor: row-resize; }
 .msg-drawer-caret:hover { background: #e0e7ff; color: var(--primary); }
 .msg-drawer-caret-empty { cursor: default; }
 .msg-drawer-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 目录项里的用户消息公式：单行摘要保持一行，块级公式按行内尺寸排（不换行） */
+.msg-drawer-label .katex { white-space: nowrap; }
+.msg-drawer-label .katex-display { display: inline-block; margin: 0; }
+/* 「消息目录单条多行显示」：保留用户消息原有分行 + 长行自动软换行；最多显示
+   N 行（-webkit-line-clamp 由 JS 按设置写入），超出的内容在最后一行末尾加省略号，
+   不会另起一行。多行项顶部对齐（caret 与第一行对齐）。 */
+.msg-drawer-item--multiline { align-items: flex-start; }
+.msg-drawer-item--multiline .msg-drawer-caret { margin-top: 1px; }
+.msg-drawer-label--multiline {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+  text-overflow: clip;
+}
 /* 能完整显示的项沿用居中的观感；需要省略号的长项保持撑满（左对齐） */
 .msg-drawer-item.msg-drawer-item-center .msg-drawer-label { text-align: center; }
 .msg-drawer-sub { margin: 0 0 2px 22px; border-left: 1px solid var(--border); padding-left: 8px; }
