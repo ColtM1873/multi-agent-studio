@@ -354,7 +354,8 @@ def _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded=True,
             b64 = base64.b64encode(raw_text.encode("utf-8")).decode("ascii")
             data_attr = f' data-md-b64="{b64}"'
 
-    w(f'<div class="ai-msg-block" style="border-left: 3px solid #4CAF50; padding-left: 12px;" data-msg-indice="{msg_indice}"{data_attr}>\n\n')
+    # 助手消息左侧线条的颜色/开关由前端 CSS 变量统一控制（见 app.css 的 .ai-msg-block）。
+    w(f'<div class="ai-msg-block" data-msg-indice="{msg_indice}"{data_attr}>\n\n')
     # 图标与称谓可在「系统设置 → 聊天图标及称谓自定义」里改（默认 🤖 Assistant）
     header = f'<strong>{_escape_html(labels["assistant_icon"])} {_escape_html(labels["assistant_name"])}</strong>  '
     # 只拼接「确实存在」的用量项；全都没有时整块不输出（不显示 "↑? ↓?"）。
@@ -511,7 +512,7 @@ def _render_tool(
     if truncated:
         summary_line += " — 已截断"
 
-    w(f"<details{open_attr} data-msg-indice=\"{msg_indice}\">\n")
+    w(f'<details class="tool-msg-block"{open_attr} data-msg-indice="{msg_indice}">\n')
     w(f"<summary>✅ Tool 结果: `{name}` ({summary_line})</summary>\n\n")
     w(f'<div class="tool-result-wrap"><div class="tool-result-body">{btn_html}')
     w(f'<div class="tool-result-text">{body_html}</div>')

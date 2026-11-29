@@ -1013,6 +1013,20 @@ const I18N_EN = {
   "当前处于编辑模式，请先退出编辑模式后再切换参考会话。是否退出编辑模式？": "You are in edit mode. Exit edit mode before switching the reference conversation?",
   "请先退出编辑模式后再操作": "Exit edit mode before using this action.",
   "参考会话加载中，请稍候…": "The reference conversation is still loading. Please wait…",
+  "调整会话宽度": "Adjust conversation width",
+  "退出会话宽度调整模式": "Exit width adjustment mode",
+  "进入宽度调整模式：拖动左侧竖线调整会话渲染区与输入栏的左边界，拖动右侧竖线调整会话渲染区的右边界；只影响历史/流式渲染区与输入栏左侧，不影响顶部按钮栏。退出时按当前窗口大小保存宽度比例。": "Enter width adjustment: drag the left vertical line to move the left edge of the rendered conversation and the input bar, and drag the right vertical line to move the right edge of the rendered conversation. Only the history/streaming area and the input bar's left edge are affected; the top button bar is not. The ratio is saved for the current window size when you exit.",
+  "退出宽度调整模式并保存当前窗口大小下的宽度比例": "Exit width adjustment mode and save the width ratio for the current window size",
+  "拖动调整会话渲染区与输入栏的左边界": "Drag to adjust the left edge of the conversation and the input bar",
+  "拖动调整会话渲染区的右边界": "Drag to adjust the right edge of the rendered conversation",
+  "请先退出编辑模式后再调整宽度": "Exit edit mode before adjusting the width.",
+  "消息侧边线条设置": "Message side line settings",
+  "调整各类消息左侧线条的显示与颜色，仅本机生效。": "Control the display and color of the left-side line on each kind of message; applies to this machine only.",
+  "开启消息侧边线条": "Enable message side lines",
+  "开启用户消息侧边线条": "Enable user message side line",
+  "开启工具消息侧边线条": "Enable tool message side line",
+  "开启助手消息侧边线条": "Enable assistant message side line",
+  "线条颜色": "Line color",
 };
 const t = (s) => (lang === "zh" || !I18N_EN[s]) ? s : I18N_EN[s];
 function setLang(l) {
@@ -1563,7 +1577,7 @@ function buildToolResultHtml(name, raw) {
   const body = esc(display).replace(/\r\n/g, "\n").replace(/\n/g, "<br>");
   const truncNote = truncated ? `<div class="tool-result-trunc">${t("…（已按设置截断显示）")}</div>` : "";
   const head = `✅ ${t("工具结果")} (<code>${esc(name)}</code>)`;
-  return `<div class="tool-result-wrap"><div class="tool-result-body">${btn}<div class="tool-result-head">${head}</div><div class="tool-result-text">${body}</div>${truncNote}</div></div>`;
+  return `<div class="tool-result-wrap tool-msg-block"><div class="tool-result-body">${btn}<div class="tool-result-head">${head}</div><div class="tool-result-text">${body}</div>${truncNote}</div></div>`;
 }
 
 /* token 单位换算 */
@@ -2117,6 +2131,44 @@ function applyColors() {
     if (v) root.style.setProperty(f.css, v);
     else root.style.removeProperty(f.css);
   }
+}
+
+/* 消息侧边线条（纯前端显示偏好，localStorage）：
+   - 总开关默认关闭（不显示任何侧边线条）；
+   - 子开关默认开启（打开总开关后三类消息各自显示）；
+   - 颜色默认：用户灰、助手绿（沿用现有），工具原先没有线条，取与工具文字相近的低调灰蓝；
+   - 关闭时把颜色变量设为 transparent，但 CSS 仍保留 3px 边框占位，消息文字位置不会跳。 */
+const MSG_SIDE_KEYS = {
+  on: "msg-side-line-on",
+  user: "msg-side-line-user",
+  tool: "msg-side-line-tool",
+  assistant: "msg-side-line-assistant",
+  userColor: "msg-side-line-user-color",
+  toolColor: "msg-side-line-tool-color",
+  assistantColor: "msg-side-line-assistant-color",
+};
+const MSG_SIDE_DEFAULTS = {
+  userColor: "#9ca3af",
+  toolColor: "#94a3b8",
+  assistantColor: "#4CAF50",
+};
+function msgSideLineGet(key, def) {
+  const v = localStorage.getItem(key);
+  return v == null ? def : v;
+}
+function msgSideLineColor(v, def) {
+  return /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v) : def;
+}
+function applyMsgSideLine() {
+  const root = document.documentElement;
+  const on = msgSideLineGet(MSG_SIDE_KEYS.on, "0") === "1";
+  const pick = (key, colorKey, defColor) =>
+    (on && msgSideLineGet(key, "1") === "1")
+      ? msgSideLineColor(msgSideLineGet(colorKey, defColor), defColor)
+      : "transparent";
+  root.style.setProperty("--user-msg-line-color", pick(MSG_SIDE_KEYS.user, MSG_SIDE_KEYS.userColor, MSG_SIDE_DEFAULTS.userColor));
+  root.style.setProperty("--tool-msg-line-color", pick(MSG_SIDE_KEYS.tool, MSG_SIDE_KEYS.toolColor, MSG_SIDE_DEFAULTS.toolColor));
+  root.style.setProperty("--assistant-msg-line-color", pick(MSG_SIDE_KEYS.assistant, MSG_SIDE_KEYS.assistantColor, MSG_SIDE_DEFAULTS.assistantColor));
 }
 
 /* Multi-Agent 配置卡片外观（纯 localStorage，仅本机生效） */
@@ -3241,6 +3293,11 @@ const ATTACH_PICKER_HIDDEN_AGENTS_KEY = "attach-picker-show-hidden-agents";
 const ATTACH_PICKER_HIDDEN_THREADS_KEY = "attach-picker-show-hidden-threads";
 const SPLIT_MIN_RATIO = 0.2;
 const SPLIT_MAX_RATIO = 0.8;
+// 单会话「调整会话宽度」：左右边界按「前端窗口大小」分别落盘，
+// 键采用 `${innerWidth}x${innerHeight}`，值为相对 chatBody 宽度的比例 {l, r}。
+// 用户每进入一次调整模式并退出，就按当时的窗口大小写一条，不对所有可能尺寸预生成。
+const CHAT_WIDTH_ADJUST_KEY = "chat-width-adjust";
+const CHAT_WIDTH_ADJUST_MAX_KEYS = 120;
 
 let chatViewSeq = 0;
 let activeChatStreams = [];
@@ -3258,6 +3315,9 @@ function modalGeomKey(key) {
 // 分屏时由 renderChatView 写入：{ main: { rootEl, paneEl, historyEl }, ref: {...} }
 // Ctrl+F 用它把查找范围限制在「鼠标所在的那一列」，查找栏也挂在该列内部。
 let chatSplitScopes = null;
+// 单会话「调整会话宽度」控制器（分屏时不创建）。切视图/重建前必须 dispose，
+// 否则 window/document 监听与两条拖动线会残留。
+let chatWidthCtl = null;
 
 function loadJsonPref(key, fallback) {
   try {
@@ -3319,6 +3379,38 @@ function splitRatio() {
 function saveSplitRatio(v) {
   try { localStorage.setItem(CHAT_SPLIT_RATIO_KEY, String(v)); } catch (e) { /* ignore */ }
   syncUiPrefNow(CHAT_SPLIT_RATIO_KEY);
+}
+/* 会话宽度调整（单会话）：
+   - 每个「窗口大小」单独一条，键为 `${innerWidth}x${innerHeight}`；
+   - 值 { l, r } 是左右收进量占 chatBody 宽度的比例（0~1），读取时按当前宽度换算；
+   - 只影响历史/流式渲染区（#historyPane）的左右边界与输入栏（#inputPane）的左边界，
+     顶部按钮栏（.chat-head）与顶栏（.topbar）不参与。 */
+function chatWidthWindowKey() {
+  return `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}`;
+}
+function chatWidthAdjustMap() {
+  const v = loadJsonPref(CHAT_WIDTH_ADJUST_KEY, {});
+  return (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
+}
+function readChatWidthAdjustForWindow() {
+  const entry = chatWidthAdjustMap()[chatWidthWindowKey()];
+  if (!entry || typeof entry !== "object") return null;
+  const l = Number(entry.l), r = Number(entry.r);
+  if (!isFinite(l) || !isFinite(r)) return null;
+  return { l: Math.min(1, Math.max(0, l)), r: Math.min(1, Math.max(0, r)) };
+}
+function saveChatWidthAdjustForWindow(leftRatio, rightRatio) {
+  const map = chatWidthAdjustMap();
+  const clean = (v) => Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 10000) / 10000;
+  map[chatWidthWindowKey()] = { l: clean(leftRatio), r: clean(rightRatio), ts: Date.now() };
+  // 同一窗口大小的记录会覆盖；不同窗口大小各存一条，超出上限时淘汰最旧的。
+  const keys = Object.keys(map);
+  if (keys.length > CHAT_WIDTH_ADJUST_MAX_KEYS) {
+    keys.sort((a, b) => ((map[a] && map[a].ts) || 0) - ((map[b] && map[b].ts) || 0));
+    keys.slice(0, keys.length - CHAT_WIDTH_ADJUST_MAX_KEYS).forEach((k) => { delete map[k]; });
+  }
+  saveJsonPref(CHAT_WIDTH_ADJUST_KEY, map);
+  syncUiPrefNow(CHAT_WIDTH_ADJUST_KEY);
 }
 function readSplitPinPos(side) {
   const m = loadJsonPref(SPLIT_PIN_POS_KEY, {});
@@ -3396,21 +3488,37 @@ function bindChatPin(opts) {
   let customPos = null;
   let dragged = false;
 
-  const maxLeft = () => Math.max(0, boundsEl.clientWidth - (pinBtn.offsetWidth || DEFAULT_W));
+  // 可选「内缩量」：单会话开启「调整会话宽度」后，图钉也只在渲染区内活动，
+  // 不飘到左右留白里；分屏不传（返回 0），行为与原来一致。
+  const insetOf = () => {
+    if (typeof opts.inset !== "function") return { left: 0, right: 0 };
+    try {
+      const v = opts.inset() || {};
+      return { left: Math.max(0, Number(v.left) || 0), right: Math.max(0, Number(v.right) || 0) };
+    } catch (e) { return { left: 0, right: 0 }; }
+  };
+  const maxLeft = () => {
+    const ins = insetOf();
+    return Math.max(0, boundsEl.clientWidth - ins.left - ins.right - (pinBtn.offsetWidth || DEFAULT_W));
+  };
   const maxTop = () => Math.max(0, boundsEl.clientHeight - (pinBtn.offsetHeight || DEFAULT_H));
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
   const posFromRatio = (r) => ({
-    left: Math.round(clamp(+r.rx || 0, 0, 1) * maxLeft()),
+    left: Math.round(insetOf().left + clamp(+r.rx || 0, 0, 1) * maxLeft()),
     top: Math.round(clamp(+r.ry || 0, 0, 1) * maxTop()),
   });
   const ratioFromPos = (pos) => ({
-    rx: maxLeft() ? clamp(pos.left / maxLeft(), 0, 1) : 0,
+    rx: maxLeft() ? clamp((pos.left - insetOf().left) / maxLeft(), 0, 1) : 0,
     ry: maxTop() ? clamp(pos.top / maxTop(), 0, 1) : 0,
   });
   const defaultPos = () => {
     const bw = pinBtn.offsetWidth || DEFAULT_W, bh = pinBtn.offsetHeight || DEFAULT_H;
+    const ins = insetOf();
     const inset = (typeof opts.bottomInset === "function") ? (opts.bottomInset() || 0) : 0;
-    return { left: Math.max(0, boundsEl.clientWidth - bw - 28), top: Math.max(0, boundsEl.clientHeight - inset - bh - 24) };
+    return {
+      left: Math.max(ins.left, boundsEl.clientWidth - ins.right - bw - 28),
+      top: Math.max(0, boundsEl.clientHeight - inset - bh - 24),
+    };
   };
   const apply = (pos) => {
     pinBtn.style.left = Math.round(pos.left) + "px";
@@ -3419,7 +3527,7 @@ function bindChatPin(opts) {
     pinBtn.style.bottom = "auto";
   };
   const clampPos = (pos) => ({
-    left: clamp(pos.left, 0, maxLeft()),
+    left: clamp(pos.left, insetOf().left, insetOf().left + maxLeft()),
     top: clamp(pos.top, 0, maxTop()),
   });
   const updateActive = () => { pinBtn.classList.toggle("active", pinnedState); };
@@ -3466,7 +3574,7 @@ function bindChatPin(opts) {
     const dx = e.clientX - dragState.x, dy = e.clientY - dragState.y;
     if (!dragged && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) dragged = true;
     if (!dragged) return;
-    pinBtn.style.left = clamp(dragState.left + dx, 0, maxLeft()) + "px";
+    pinBtn.style.left = clamp(dragState.left + dx, insetOf().left, insetOf().left + maxLeft()) + "px";
     pinBtn.style.top = clamp(dragState.top + dy, 0, maxTop()) + "px";
   });
   window.addEventListener("mouseup", () => {
@@ -3482,6 +3590,260 @@ function bindChatPin(opts) {
     reposition,
     isPinned: () => pinnedState,
     setPinned: (v) => { pinnedState = !!v; updateActive(); },
+  };
+}
+
+/* ================= 会话宽度调整（单会话） =================
+   需求：宽屏下 md 里的居中内容离两侧文本太远，读起来累。单会话时允许用一个模式
+   把「历史/流式渲染区」整体收窄：
+   - 左侧竖线：从渲染区顶部一直延伸到输入栏底部，拖动它同时改渲染区与输入栏的左边界
+     （两者始终对齐）；
+   - 右侧竖线：只在渲染区高度内，拖动它把渲染区右边界向内收（输入栏右侧固定占满窗口）；
+   - 顶部按钮栏（.chat-head / .topbar）完全不参与；
+   - 附着参考会话（分屏）时不生效（渲染层不创建控制器、按钮也不显示）。
+   落盘按「窗口大小」各存一套（见 saveChatWidthAdjustForWindow），每次退出调整模式
+   按当时的窗口大小写一次。 */
+function initChatWidthAdjust(opts) {
+  const chatBody = opts.chatBody;
+  const historyPane = opts.historyPane;
+  const inputPane = opts.inputPane;
+  if (!chatBody || !historyPane || !inputPane) return null;
+
+  let adjusting = false;
+  let disposed = false;
+  let leftPx = 0;
+  let rightPx = 0;
+  let leftRatio = 0;
+  let rightRatio = 0;
+  let raf = 0;
+  let ro = null;
+
+  const leftHandle = document.createElement("div");
+  leftHandle.className = "chat-width-handle chat-width-handle-left";
+  leftHandle.id = "chatWidthHandleLeft";
+  leftHandle.title = t("拖动调整会话渲染区与输入栏的左边界");
+  const rightHandle = document.createElement("div");
+  rightHandle.className = "chat-width-handle chat-width-handle-right";
+  rightHandle.id = "chatWidthHandleRight";
+  rightHandle.title = t("拖动调整会话渲染区的右边界");
+  // 突出把手：跨在边界上、比细线更醒目的抓手。满距时外侧被窗口裁掉，
+  // 内侧仍留约 14px，用户不用把鼠标怼到系统窗口边框上也能抓住并拉出来。
+  const leftGrip = document.createElement("div");
+  leftGrip.className = "chat-width-grip chat-width-grip-left";
+  leftGrip.id = "chatWidthGripLeft";
+  leftGrip.title = t("拖动调整会话渲染区与输入栏的左边界");
+  const rightGrip = document.createElement("div");
+  rightGrip.className = "chat-width-grip chat-width-grip-right";
+  rightGrip.id = "chatWidthGripRight";
+  rightGrip.title = t("拖动调整会话渲染区的右边界");
+  chatBody.appendChild(leftHandle);
+  chatBody.appendChild(rightHandle);
+  chatBody.appendChild(leftGrip);
+  chatBody.appendChild(rightGrip);
+
+  const gutterEl = () => chatBody.querySelector(".gutter.gutter-vertical");
+  // 原始左右内边距：右边界靠 padding-right 内缩，元素右缘（以及滚动条、图钉）保持不动。
+  const basePadLeft = (() => {
+    const v = parseFloat(getComputedStyle(historyPane).paddingLeft);
+    return isFinite(v) ? v : 22;
+  })();
+  const basePadRight = (() => {
+    const v = parseFloat(getComputedStyle(historyPane).paddingRight);
+    return isFinite(v) ? v : 22;
+  })();
+  const scrollbarWidth = () => Math.max(0, historyPane.offsetWidth - historyPane.clientWidth);
+  // 最小渲染宽度 = 整个宽度的 5%（不允许收窄到 5% 以下；给两侧突出把手留空间）。
+  const minPaneWidth = () => {
+    const w = chatBody.clientWidth || 0;
+    return Math.max(1, Math.round(w * 0.05));
+  };
+  const insetAvail = () => {
+    const w = chatBody.clientWidth || 0;
+    // 内容宽度 = w - leftPx - 滚动条 - 左内边距 - 右内边距 - rightPx，故可分配的总收窄量要扣掉两侧内边距。
+    return Math.max(0, w - scrollbarWidth() - basePadLeft - basePadRight - minPaneWidth());
+  };
+  // 渲染内容右缘（右线 / 右把手所在位置）：扣掉滚动条与右内边距。
+  const contentRightPx = () => {
+    const w = chatBody.clientWidth || 0;
+    return Math.max(0, w - scrollbarWidth() - basePadRight - rightPx);
+  };
+  const clampInsets = (l, r) => {
+    const avail = insetAvail();
+    let L = Math.max(0, Math.min(Number(l) || 0, avail));
+    let R = Math.max(0, Math.min(Number(r) || 0, Math.max(0, avail - L)));
+    L = Math.max(0, Math.min(L, Math.max(0, avail - R)));
+    return { l: L, r: R };
+  };
+  const layoutHandles = () => {
+    if (disposed) return;
+    const w = chatBody.clientWidth || 0;
+    const cr = contentRightPx();
+    // 细线：中心对齐边界；左边界贴窗口左缘时仍有 7px 露在窗口内。
+    leftHandle.style.left = Math.round(leftPx - 7) + "px";
+    rightHandle.style.left = Math.round(cr - 7) + "px";
+    rightHandle.style.height = Math.max(0, historyPane.offsetHeight) + "px";
+    // 把手宽 44px，中心与边界线严格对齐（对称）：
+    // 满距时外侧一半被窗口裁掉，内侧仍有 22px 可抓；拉窄后跨在边界上，视觉上明显凸出。
+    const gripTop = Math.max(8, Math.round(historyPane.offsetHeight / 2 - 46));
+    leftGrip.style.left = Math.round(leftPx - 22) + "px";
+    leftGrip.style.top = gripTop + "px";
+    rightGrip.style.left = Math.round(cr - 22) + "px";
+    rightGrip.style.top = gripTop + "px";
+  };
+  const apply = (l, r) => {
+    if (disposed) return;
+    const c = clampInsets(l, r);
+    leftPx = Math.round(c.l);
+    rightPx = Math.round(c.r);
+    const w = chatBody.clientWidth || 0;
+    leftRatio = w ? leftPx / w : 0;
+    rightRatio = w ? rightPx / w : 0;
+    historyPane.style.marginLeft = leftPx + "px";
+    // 右边界：只把内容通过 padding-right 收窄，元素右缘不动 → 滚动条 / 图钉不跟着动。
+    historyPane.style.marginRight = "";
+    historyPane.style.paddingRight = (basePadRight + rightPx) + "px";
+    inputPane.style.marginLeft = leftPx + "px";
+    inputPane.style.marginRight = "";
+    const g = gutterEl();
+    if (g) {
+      g.style.marginLeft = leftPx + "px";
+      g.style.marginRight = rightPx + "px";
+    }
+    layoutHandles();
+  };
+  const applyForWindow = () => {
+    const w = chatBody.clientWidth || 0;
+    const saved = readChatWidthAdjustForWindow();
+    if (saved) apply(saved.l * w, saved.r * w);
+    else apply(0, 0);
+  };
+  const saveCurrent = () => saveChatWidthAdjustForWindow(leftRatio, rightRatio);
+
+  const syncButton = () => {
+    const btn = document.getElementById("chatWidthAdjustBtn");
+    if (!btn) return;
+    btn.textContent = adjusting ? `↔️ ${t("退出会话宽度调整模式")}` : `↔️ ${t("调整会话宽度")}`;
+    btn.title = adjusting
+      ? t("退出宽度调整模式并保存当前窗口大小下的宽度比例")
+      : t("进入宽度调整模式：拖动左侧竖线调整会话渲染区与输入栏的左边界，拖动右侧竖线调整会话渲染区的右边界；只影响历史/流式渲染区与输入栏左侧，不影响顶部按钮栏。退出时按当前窗口大小保存宽度比例。");
+    btn.classList.toggle("active", adjusting);
+  };
+  const setAdjusting = (on) => {
+    adjusting = !!on;
+    const appEl = document.getElementById("app");
+    if (appEl) appEl.classList.toggle("chat-width-adjusting", adjusting);
+    // body 上再挂一份：全局悬浮球等挂在 body 的按钮也一起置灰。
+    document.body.classList.toggle("chat-width-adjusting", adjusting);
+    syncButton();
+    if (!adjusting) document.body.classList.remove("chat-width-resizing");
+  };
+  const enter = () => {
+    if (disposed || adjusting) return;
+    // 窗口大小可能变了：进入时先按当前窗口大小的记录复位一次。
+    applyForWindow();
+    // 消息目录抽屉是 fixed 浮层，调整宽度时先收起，避免遮挡拖动线。
+    $$(".msg-drawer-panel").forEach((p) => { try { closeMsgDrawer(p); } catch (e) { /* ignore */ } });
+    setAdjusting(true);
+  };
+  const exit = (save) => {
+    if (!adjusting) return;
+    setAdjusting(false);
+    if (save !== false) saveCurrent();
+  };
+
+  // 三条抓取区（左细线 / 左把手 / 右细线 / 右把手）共用同一套拖动逻辑。
+  // 左线同时改渲染区与输入栏的左边界；右线改内容右边界（滚动条与图钉不动）。
+  const bindDrag = (el, side) => {
+    el.addEventListener("pointerdown", (ev) => {
+      if (!adjusting) return;
+      if (ev.button != null && ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rect = chatBody.getBoundingClientRect();
+      // 记录按下点相对边界的偏移，拖动时线跟手，不会在按下瞬间跳动。
+      const anchor = side === "left" ? leftPx : contentRightPx();
+      const grabOffset = ev.clientX - rect.left - anchor;
+      const onMove = (e2) => {
+        const w = chatBody.clientWidth || 0;
+        const sw = scrollbarWidth();
+        const avail = insetAvail();
+        const x = e2.clientX - rect.left - grabOffset;
+        if (side === "left") {
+          const L = Math.max(0, Math.min(x, Math.max(0, avail - rightPx)));
+          apply(L, rightPx);
+        } else {
+          const R = Math.max(0, Math.min(w - sw - basePadRight - x, Math.max(0, avail - leftPx)));
+          apply(leftPx, R);
+        }
+      };
+      const onUp = () => {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        document.removeEventListener("pointercancel", onUp);
+        document.body.classList.remove("chat-width-resizing");
+      };
+      document.body.classList.add("chat-width-resizing");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onUp);
+    });
+  };
+  bindDrag(leftHandle, "left");
+  bindDrag(rightHandle, "right");
+  bindDrag(leftGrip, "left");
+  bindDrag(rightGrip, "right");
+
+  const onResize = () => {
+    if (disposed) return;
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (disposed) return;
+      // 调整中保持当前像素（只重新夹取，防窗口变小后越界）；否则按新窗口大小的记录复位。
+      if (adjusting) apply(leftPx, rightPx);
+      else applyForWindow();
+    });
+  };
+  const onVisibility = () => {
+    // WebView2 关闭窗口（隐藏到托盘）时页面仍存活，只能靠可见性感知：
+    // 按需求「关闭前端窗口即退出调整模式」，此时保存一次并退出。
+    if (document.visibilityState === "hidden" && adjusting) exit(true);
+  };
+  const onPageHide = () => { if (adjusting) exit(true); };
+
+  window.addEventListener("resize", onResize);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", onPageHide);
+  if (window.ResizeObserver) {
+    ro = new ResizeObserver(() => { layoutHandles(); });
+    try { ro.observe(chatBody); ro.observe(historyPane); } catch (e) { /* ignore */ }
+  }
+
+  // 初始布局：有当前窗口大小的记录就应用，否则左右都占满（0）。
+  applyForWindow();
+
+  return {
+    isAdjusting: () => adjusting,
+    enter,
+    exit,
+    applyForWindow,
+    save: saveCurrent,
+    dispose: () => {
+      if (disposed) return;
+      // 直接切视图/重建时若还在调整模式：按当时的窗口大小保存一次再清理。
+      if (adjusting) { setAdjusting(false); saveCurrent(); }
+      disposed = true;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      if (ro) { try { ro.disconnect(); } catch (e) { /* ignore */ } }
+      try { leftHandle.remove(); rightHandle.remove(); } catch (e) { /* ignore */ }
+      document.body.classList.remove("chat-width-resizing");
+      document.body.classList.remove("chat-width-adjusting");
+      const appEl = document.getElementById("app");
+      if (appEl) appEl.classList.remove("chat-width-adjusting");
+    },
   };
 }
 
@@ -3805,6 +4167,8 @@ function bindBack(cb) { const b = $("#backBtn"); if (b) b.onclick = cb; }
 
 /* ================= 视图调度 ================= */
 function render() {
+  // 离开聊天视图/重建视图：清掉宽度调整控制器（在调整中会先保存当前窗口大小的比例）。
+  if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
   flushCurrentDraft();
   findCloseAll();
   // 让尚未完成的 renderChatView（尤其是分屏双配置/历史请求）失效
@@ -5185,6 +5549,7 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("其他")}</div>
       <div class="modal-actions" style="justify-content:flex-start; flex-wrap:wrap;">
+        <button class="btn small" id="advMsgSideLine">${t("消息侧边线条设置")}</button>
         <button class="btn small" id="advBrowserDelay">${t("浏览器交互延迟设置")}</button>
         <button class="btn small" id="advImportPrefs">${t("导入本机设置")}</button>
       </div>
@@ -5195,6 +5560,7 @@ async function openAdvancedSettings() {
     </div>`;
   document.body.appendChild(mask);
   mask.querySelector("#advCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#advMsgSideLine").onclick = () => { mask.remove(); openMsgSideLineSettings(() => openAdvancedSettings()); };
   mask.querySelector("#advBrowserDelay").onclick = () => { mask.remove(); openBrowserDelaySettings(() => openAdvancedSettings()); };
   mask.querySelector("#advImportPrefs").onclick = async () => { mask.remove(); await importLocalPrefsFlow(); openAdvancedSettings(); };
   // 「重命名按钮颜色」只在「显示重命名按钮」开启时才出现（关掉开关时不必配色）
@@ -5688,6 +6054,96 @@ const CHAT_ICON_CHOICES = (
   "🎯 🎨 🎭 🎬 🎵 🎶 🎧 🎮 🕹️ 🎲 🧩 🏆 🥇 🥈 🥉 🏅 ⚽ 🏀 🎾 🏓 " +
   "🚀 🛰️ 🧭 🗺️ 🧲 ⏰ ⏳ 🔔 📣 💬 🗯️ ❤️ 🧡 💛 💚 💙 💜 🖤 🤍"
 ).split(/\s+/).filter(Boolean);
+
+/* ── 消息侧边线条设置（进阶设置 → 其他 的子菜单） ───────────────
+   纯前端显示偏好（localStorage），与「字体颜色设置」同一套做法：
+   保存后立即 applyMsgSideLine()，历史 / 流式 / 快照 / 编辑态共用 CSS 变量。 */
+async function openMsgSideLineSettings(back) {
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  const on = msgSideLineGet(MSG_SIDE_KEYS.on, "0") === "1";
+  const userOn = msgSideLineGet(MSG_SIDE_KEYS.user, "1") === "1";
+  const toolOn = msgSideLineGet(MSG_SIDE_KEYS.tool, "1") === "1";
+  const assistantOn = msgSideLineGet(MSG_SIDE_KEYS.assistant, "1") === "1";
+  const colorVal = (key, def) => msgSideLineColor(msgSideLineGet(key, def), def);
+  const subRow = (id, label, checked, colorId, color) => `
+    <div class="switch-row">
+      <span class="sw-label">${label}</span>
+      <label class="toggle"><input type="checkbox" id="${id}" ${checked ? "checked" : ""}><span class="track"></span></label>
+    </div>
+    <div class="switch-row" id="${id}_color_row" style="${checked ? "" : "display:none;"}">
+      <span class="sw-label">🎨 ${t("线条颜色")}</span>
+      <span class="sw-inline"><input type="color" id="${colorId}" value="${color}"></span>
+    </div>`;
+  mask.innerHTML = `
+    <div class="modal" style="width:520px;" data-modal-key="msgSideLine">
+      <h3>📏 ${t("消息侧边线条设置")}</h3>
+      <div class="muted" style="margin-bottom:4px;">${t("调整各类消息左侧线条的显示与颜色，仅本机生效。")}</div>
+      <div class="switch-row">
+        <span class="sw-label">📏 ${t("开启消息侧边线条")}</span>
+        <label class="toggle"><input type="checkbox" id="msl_on" ${on ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div id="msl_subs" style="${on ? "" : "display:none;"}">
+        ${subRow("msl_user", `🧑 ${t("开启用户消息侧边线条")}`, userOn, "msl_user_color", colorVal(MSG_SIDE_KEYS.userColor, MSG_SIDE_DEFAULTS.userColor))}
+        ${subRow("msl_tool", `✅ ${t("开启工具消息侧边线条")}`, toolOn, "msl_tool_color", colorVal(MSG_SIDE_KEYS.toolColor, MSG_SIDE_DEFAULTS.toolColor))}
+        ${subRow("msl_assistant", `🤖 ${t("开启助手消息侧边线条")}`, assistantOn, "msl_assistant_color", colorVal(MSG_SIDE_KEYS.assistantColor, MSG_SIDE_DEFAULTS.assistantColor))}
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="mslReset">${t("恢复默认")}</button>
+        <div class="spacer" style="flex:1;"></div>
+        <button class="btn" id="mslCancel">${t("返回")}</button>
+        <button class="btn primary" id="mslSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  const close = () => mask.remove();
+  const syncSubs = () => {
+    mask.querySelector("#msl_subs").style.display = mask.querySelector("#msl_on").checked ? "" : "none";
+  };
+  const syncColors = (id) => {
+    const rowEl = mask.querySelector("#" + id + "_color_row");
+    if (rowEl) rowEl.style.display = mask.querySelector("#" + id).checked ? "" : "none";
+  };
+  mask.querySelector("#msl_on").addEventListener("change", syncSubs);
+  ["msl_user", "msl_tool", "msl_assistant"].forEach((id) => {
+    mask.querySelector("#" + id).addEventListener("change", () => syncColors(id));
+  });
+  mask.querySelector("#mslCancel").onclick = () => { close(); if (back) back(); };
+  mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+
+  const resetControls = () => {
+    mask.querySelector("#msl_on").checked = false;
+    mask.querySelector("#msl_user").checked = true;
+    mask.querySelector("#msl_tool").checked = true;
+    mask.querySelector("#msl_assistant").checked = true;
+    mask.querySelector("#msl_user_color").value = MSG_SIDE_DEFAULTS.userColor;
+    mask.querySelector("#msl_tool_color").value = MSG_SIDE_DEFAULTS.toolColor;
+    mask.querySelector("#msl_assistant_color").value = MSG_SIDE_DEFAULTS.assistantColor;
+    syncSubs();
+    syncColors("msl_user");
+    syncColors("msl_tool");
+    syncColors("msl_assistant");
+  };
+  mask.querySelector("#mslReset").onclick = () => {
+    Object.values(MSG_SIDE_KEYS).forEach((k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
+    resetControls();
+    applyMsgSideLine();
+  };
+  mask.querySelector("#mslSave").onclick = () => {
+    const set = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } };
+    set(MSG_SIDE_KEYS.on, mask.querySelector("#msl_on").checked ? "1" : "0");
+    set(MSG_SIDE_KEYS.user, mask.querySelector("#msl_user").checked ? "1" : "0");
+    set(MSG_SIDE_KEYS.tool, mask.querySelector("#msl_tool").checked ? "1" : "0");
+    set(MSG_SIDE_KEYS.assistant, mask.querySelector("#msl_assistant").checked ? "1" : "0");
+    set(MSG_SIDE_KEYS.userColor, msgSideLineColor(mask.querySelector("#msl_user_color").value, MSG_SIDE_DEFAULTS.userColor));
+    set(MSG_SIDE_KEYS.toolColor, msgSideLineColor(mask.querySelector("#msl_tool_color").value, MSG_SIDE_DEFAULTS.toolColor));
+    set(MSG_SIDE_KEYS.assistantColor, msgSideLineColor(mask.querySelector("#msl_assistant_color").value, MSG_SIDE_DEFAULTS.assistantColor));
+    applyMsgSideLine();
+    close();
+    toast(t("设置已保存"));
+  };
+}
 
 async function openChatIdentitySettings() {
   let s;
@@ -9094,7 +9550,7 @@ function renderEditableMessage(msg, settings) {
     return `<div class="user-msg-block" data-msg-indice="${idx}"><div class="user-msg-head">${esc(idn.userIcon)} <strong>${esc(idn.userName)}</strong></div><blockquote class="user-msg-quote">${body}</blockquote></div>`;
   }
   if (msg.type === "AIMessage") {
-    let html = `<div class="ai-msg-block" data-msg-indice="${idx}" style="border-left: 3px solid #4CAF50; padding-left: 12px;">`;
+    let html = `<div class="ai-msg-block" data-msg-indice="${idx}">`;
     const tok = aiTokStr(msg);
     html += `<strong>${esc(idn.assistantIcon)} ${esc(idn.assistantName)}</strong>${tok ? `  <sub>${tok}</sub>` : ""}`;
     const content = msg.content;
@@ -9139,7 +9595,7 @@ function renderEditableMessage(msg, settings) {
     const body = allTypes
       ? editableLinesHTML(raw, "tool_content", null, null, idx)
       : `<div class="tool-result-body">${esc(raw).replace(/\r\n/g, "\n").replace(/\n/g, "<br>")}</div>`;
-    return `<details${open} data-msg-indice="${idx}"><summary>✅ ${t("工具结果")}: \`${esc(name)}\` (${lineCount} ${t("行")})</summary>${body}</details>`;
+    return `<details class="tool-msg-block"${open} data-msg-indice="${idx}"><summary>✅ ${t("工具结果")}: \`${esc(name)}\` (${lineCount} ${t("行")})</summary>${body}</details>`;
   }
   return "";
 }
@@ -10187,6 +10643,8 @@ async function renderChatView() {
   let refStream = null;
   let refColumnReady = false;
   const viewToken = ++chatViewSeq;
+  // 本视图可能被直接重渲染（如切换子会话），旧视图的宽度调整控制器在此之前清理。
+  if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
   // 直接重渲染（如切换子会话）也要先清掉列内查找栏/高亮，否则会残留在旧 DOM 的引用上。
   findCloseAll();
   modalGeomScope = "";
@@ -10263,6 +10721,22 @@ async function renderChatView() {
       }
     };
     backBtnEl.parentElement.insertBefore(attachBtn, backBtnEl);
+    // 「调整会话宽度」按钮在「附着参考会话」左边。只在单会话模式显示：
+    // 附着参考会话（分屏）时不生效，也就不提供入口。
+    if (!splitMode) {
+      const widthBtn = document.createElement("button");
+      widthBtn.className = "btn small";
+      widthBtn.id = "chatWidthAdjustBtn";
+      widthBtn.textContent = `↔️ ${t("调整会话宽度")}`;
+      widthBtn.title = t("进入宽度调整模式：拖动左侧竖线调整会话渲染区与输入栏的左边界，拖动右侧竖线调整会话渲染区的右边界；只影响历史/流式渲染区与输入栏左侧，不影响顶部按钮栏。退出时按当前窗口大小保存宽度比例。");
+      widthBtn.onclick = () => {
+        if (!chatWidthCtl) return;
+        if (editor && editor.isOn()) { toast(t("请先退出编辑模式后再调整宽度"), true); return; }
+        if (chatWidthCtl.isAdjusting()) chatWidthCtl.exit(true);
+        else chatWidthCtl.enter();
+      };
+      backBtnEl.parentElement.insertBefore(widthBtn, attachBtn);
+    }
   }
   const view = document.createElement("div");
   view.className = "chat-view";
@@ -10559,6 +11033,7 @@ async function renderChatView() {
   }
 
   // 单会话图钉：沿用原 chatBody 边界与 pin-pos；分屏已在上面绑好两份。
+  // 宽度调整只动历史内容的左右边缘，不改 chatBody 边界 → 图钉位置不受影响。
   let mainPinCtl = null;
   if (!splitMode) {
     mainPinCtl = bindChatPin({
@@ -10580,6 +11055,16 @@ async function renderChatView() {
     });
     // Split 初始化会改写高度：等布局落定后按最终列高重新摆放图钉（否则初始位置会略偏下）。
     requestAnimationFrame(() => { try { repositionPins(); } catch (e) { /* ignore */ } });
+  }
+
+  // 单会话：初始化「调整会话宽度」（分屏时不生效，不创建）。控制器负责应用/落盘
+  // 当前窗口大小对应的左右比例，并在调整模式下显示拖动线 / 突出把手。
+  if (!splitMode) {
+    chatWidthCtl = initChatWidthAdjust({
+      chatBody,
+      historyPane: chatBody.querySelector("#historyPane"),
+      inputPane: $("#inputPane"),
+    });
   }
 
   applyZoom();
@@ -11193,6 +11678,10 @@ async function renderChatView() {
   }
 
   async function leaveChatView() {
+    // 调整宽度模式下点「返回会话」：按需求先退出该模式（按当前窗口大小保存一次）再离开。
+    if (chatWidthCtl && chatWidthCtl.isAdjusting()) {
+      try { chatWidthCtl.exit(true); } catch (e) { /* ignore */ }
+    }
     if ((editor && editor.isOn()) || (refEditor && refEditor.isOn())) {
       const ans = await askConfirm(t("当前处于编辑模式，请先退出编辑模式后再离开。是否退出编辑模式？"));
       if (ans !== "yes") return;
@@ -11628,6 +12117,8 @@ async function renderChatView() {
     // 本次发送所属会话：await 之后 S 可能已被用户切走，回填气泡必须记住「出事的那条会话」。
     const sendScope = { agentId: S.agentId, threadId: S.threadId };
     if (sendBusy || isRunning) return;
+    // 调整会话宽度模式下所有操作按钮都置灰：这里兜底 Enter 键路径，避免误发消息。
+    if (chatWidthCtl && chatWidthCtl.isAdjusting()) return;
     // 浏览器接管提示已开启但页面内容仍在获取：暂不允许发送（按钮此时也是置灰的，
     // 这里兜底 Enter 键路径），避免发出不含页面内容的消息让 LLM 摸不着头脑。
     if (takeoverHintOn && !takeoverPreviewText) { toast(t("正在获取当前页面内容，请稍候…")); return; }
@@ -13479,6 +13970,7 @@ document.addEventListener("keydown", (e) => {
 
 /* ================= 启动 ================= */
 applyColors();
+applyMsgSideLine();
 applyCardSettings();
 render();
 startSessionPolling();

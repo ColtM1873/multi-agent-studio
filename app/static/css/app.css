@@ -717,7 +717,19 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 /* ── 用户消息块 ─────────────────────────── */
 .user-msg-block { margin: 14px 0; }
 .user-msg-head { font-size: 14px; color: #2563eb; font-weight: 700; margin-bottom: 4px; }
-.user-msg-quote { margin: 0; padding: 8px 14px; border-left: 3px solid #93c5fd; background: #eff6ff; border-radius: 0 8px 8px 0; color: var(--text); font-size: var(--md-font-size, 15px); line-height: 1.6; white-space: pre-wrap; }
+/* 左侧线条颜色由「设置 → 进阶设置 → 其他 → 消息侧边线条设置」控制（纯 localStorage）。
+   总开关默认关闭时变量为 transparent，但 3px 边框宽度仍占位，保证文字与其它消息块对齐。
+   注意：用户消息是 <blockquote>，github-markdown.css 的 `.markdown-body blockquote`
+   （0,1,1）特异性高于单类选择器，会覆盖 border/padding；这里用 `.user-msg-block .user-msg-quote`
+   （0,2,0）把线条与内边距夺回来，否则设置里的颜色对该块不生效。 */
+.md-body.markdown-body .user-msg-quote,
+.user-msg-block .user-msg-quote { margin: 0; padding: 8px 14px; border-left: 3px solid var(--user-msg-line-color, transparent); background: #eff6ff; border-radius: 0 8px 8px 0; color: var(--text); font-size: var(--md-font-size, 15px); line-height: 1.6; white-space: pre-wrap; }
+/* 助手消息块：边线同样由设置控制；12px 内缩与工具结果块一致。
+   历史渲染与编辑态原本写在内联 style 里，现统一交给 CSS，改颜色/开关只需改变量。 */
+.ai-msg-block { border-left: 3px solid var(--assistant-msg-line-color, transparent); padding-left: 12px; }
+/* 工具结果块：历史/快照/编辑态是 <details>，流式是 div；统一留出与助手消息相同的距离。
+   开启「工具消息侧边线条」后显示线条颜色，关闭时透明但仍占位。 */
+.tool-msg-block { border-left: 3px solid var(--tool-msg-line-color, transparent); padding-left: 12px; }
 /* 用户消息里的公式（人类消息公式渲染）：气泡是 pre-wrap，KaTeX 内部布局需要正常空白；
    块级公式允许横向滚动，避免长公式撑破气泡 */
 .user-msg-quote .katex { white-space: normal; }
@@ -1022,6 +1034,69 @@ body.floating-dragging { user-select: none; cursor: grabbing; }
 }
 .pin-btn:hover { border-color: var(--primary); }
 .pin-btn.active { background: var(--primary); border-color: var(--primary); box-shadow: 0 2px 8px rgba(79,70,229,.35); }
+
+/* ── 会话宽度调整（单会话） ─────────────── */
+/* 两条细线 + 两个突出把手：
+   - 左线贯穿历史渲染区 + 输入栏（改两者共同的左边界），右线只在历史渲染区高度内
+     （把渲染内容右边界向内收；滚动条 / 图钉不跟着动）；
+   - 把手跨在边界上、宽 20px，比细线更醒目；满距时外侧一半被窗口裁掉，内侧仍有
+     10px 露在窗口里，鼠标不必怼到系统窗口边框上也能抓住。 */
+.chat-width-handle {
+  display: none;
+  position: absolute; top: 0; width: 14px; z-index: 40;
+  cursor: col-resize; touch-action: none; background: transparent;
+}
+.chat-width-handle::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 6px; width: 2px;
+  border-radius: 2px; background: var(--primary); opacity: .55;
+  transition: opacity .15s ease;
+}
+.chat-width-handle:hover::after { opacity: 1; }
+.chat-width-handle-left { bottom: 0; }
+body.chat-width-adjusting .chat-width-handle { display: block; }
+
+.chat-width-grip {
+  display: none;
+  position: absolute; width: 44px; height: 92px; z-index: 45;
+  cursor: col-resize; touch-action: none;
+  border-radius: 22px;
+  background: rgba(79,70,229,.16);
+  border: 1px solid rgba(79,70,229,.55);
+  box-shadow: 0 2px 8px rgba(79,70,229,.18);
+  align-items: center; justify-content: center; flex-direction: column;
+  transition: background .15s ease, box-shadow .15s ease;
+}
+body.chat-width-adjusting .chat-width-grip { display: flex; }
+.chat-width-grip:hover { background: rgba(79,70,229,.3); box-shadow: 0 2px 12px rgba(79,70,229,.35); }
+/* 拖动中进一步加亮，给「正在拖」的确定感 */
+body.chat-width-resizing .chat-width-grip {
+  background: rgba(79,70,229,.38);
+  box-shadow: 0 4px 18px rgba(79,70,229,.45);
+}
+.chat-width-grip::before {
+  content: ""; width: 14px; height: 2px; border-radius: 1px;
+  background: var(--primary);
+  box-shadow: 0 6px 0 var(--primary), 0 -6px 0 var(--primary);
+}
+body.chat-width-resizing { user-select: none; -webkit-user-select: none; cursor: col-resize; }
+
+/* 调整模式：除「返回会话」「退出会话宽度调整模式」外，其余按钮/下拉置灰失效。 */
+body.chat-width-adjusting .topbar .btn:not(#backBtn):not(#chatWidthAdjustBtn),
+body.chat-width-adjusting .chat-head button,
+body.chat-width-adjusting .chat-head select,
+body.chat-width-adjusting .chat-head .zoom-controls,
+body.chat-width-adjusting #inputPane button,
+body.chat-width-adjusting .find-bar button,
+body.chat-width-adjusting .find-bar input,
+body.chat-width-adjusting .pin-btn,
+body.chat-width-adjusting .fail-bubble button,
+body.chat-width-adjusting #sessionBallBtn,
+body.chat-width-adjusting .gear-btn {
+  opacity: .4; filter: grayscale(1); pointer-events: none; cursor: not-allowed;
+}
+body.chat-width-adjusting #chatWidthAdjustBtn {
+  border-color: var(--primary); color: var(--primary); background: #eef2ff;
+}
 
 /* ── 消息抽屉 ───────────────────────────── */
 .msg-drawer-panel { position: absolute; right: 0; top: 110%; width: 300px; max-width: calc(100vw - 16px); max-height: 360px; overflow: auto; scrollbar-gutter: stable; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 100; padding: 6px; }
