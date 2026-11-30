@@ -9878,45 +9878,57 @@ function lineStartOffset(node, targetTop) {
 }
 
 // 取 root 内 node 之后的下一个文字节点（文档顺序）。
+// 用 currentNode 定位后只走一步；旧实现每次都从 root 重扫，在长会话里被
+// collectLineText 的累积循环反复调用会放大成 O(k×节点数)。
 function nextTextNodeWithin(root, node) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-  let n, hit = false;
-  while ((n = walker.nextNode())) {
-    if (hit) return n;
-    if (n === node) hit = true;
-  }
-  return null;
+  walker.currentNode = node;
+  return walker.nextNode();
 }
 
 // 找到「视口顶部第一条可见文字行」：扫描文字节点的行矩形，取 top 最小的可见行。
 function findTopVisibleLine(pane) {
   const pr = pane.getBoundingClientRect();
   const paneTop = pr.top, paneBottom = pr.bottom;
-  const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, null);
-  let n, best = null, bestTop = Infinity;
-  while ((n = walker.nextNode())) {
-    if (!n.data || !/\S/.test(n.data)) continue;
-    if (isAnchorHidden(n)) continue;
-    const block = n.parentElement && n.parentElement.closest("[data-msg-indice]");
-    if (!block) continue;
-    const pe = n.parentElement;
-    if (pe) {
-      const er = pe.getBoundingClientRect();
-      if (er.bottom <= paneTop + 0.5) continue;   // 该节点整体在视口上方
-      if (er.top >= paneBottom) {                 // 该节点整体在视口下方
-        if (best) break;                          // 已找到顶部可见行：其后的只会更靠下
-        continue;
+  // 只从「与视口相交的第一个消息块」开始扫：整篇历史可能有 4 万+ 文本节点，
+  // 从文档开头全量扫描在长会话里要 30ms+（CPU 紧张时更久），而顶部行一定在
+  // 视口附近这几个块里。块按文档顺序，完全在视口上方的块直接跳过。
+  const blocks = pane.querySelectorAll("[data-msg-indice]");
+  let best = null, bestTop = Infinity;
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const block = blocks[bi];
+    const br = block.getBoundingClientRect();
+    if (br.bottom <= paneTop + 0.5) continue;   // 整块在视口上方
+    if (best && br.top >= paneBottom) break;    // 已找到顶部行：后续块只会更靠下
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (!n.data || !/\S/.test(n.data)) continue;
+      if (isAnchorHidden(n)) continue;
+      const pe = n.parentElement;
+      if (pe) {
+        const er = pe.getBoundingClientRect();
+        if (er.bottom <= paneTop + 0.5) continue;   // 该节点整体在视口上方
+        if (er.top >= paneBottom) {                 // 该节点整体在视口下方
+          if (best) return best;                    // 已找到顶部可见行：其后的只会更靠下
+          continue;
+        }
       }
-    }
-    const range = document.createRange();
-    range.selectNodeContents(n);
-    const rects = range.getClientRects();
-    for (let i = 0; i < rects.length; i++) {
-      const r = rects[i];
-      if (r.height < 0.5) continue;
-      if (r.bottom <= paneTop + 0.5) continue;
-      if (r.top >= paneBottom) continue;
-      if (r.top < bestTop) { bestTop = r.top; best = { node: n, rect: r, block }; }
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const rects = range.getClientRects();
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        if (r.height < 0.5) continue;
+        if (r.bottom <= paneTop + 0.5) continue;
+        if (r.top >= paneBottom) continue;
+        if (r.top < bestTop) {
+          // 与旧版一致：记录「最近的消息块」（防止将来出现嵌套 data-msg-indice）。
+          const nb = (n.parentElement && n.parentElement.closest("[data-msg-indice]")) || block;
+          bestTop = r.top;
+          best = { node: n, rect: r, block: nb };
+        }
+      }
     }
   }
   return best;
@@ -9959,8 +9971,11 @@ function collectLineText(pane, startNode, startRect) {
   const startOff = lineStartOffset(startNode, startRect.top);
   let text = isAnchorHidden(startNode) ? "" : startNode.data.slice(startOff);
   let node = startNode;
+  // 只在本消息块内找下一个文字节点：跨块拼出的串在「块内搜索」时找不到，
+  // 而且从 pane 全量重扫在长会话里每次要多走数万节点。
+  const scanRoot = block || pane;
   while (normAnchorText(text).length < 64) {
-    node = nextTextNodeWithin(pane, node);
+    node = nextTextNodeWithin(scanRoot, node);
     if (!node) break;
     const nb = node.parentElement && node.parentElement.closest("[data-msg-indice]");
     if (!nb || nb !== block) break;   // 只在本消息块内累积，避免跨块拼出匹配不到的串
@@ -10103,26 +10118,36 @@ function afterAnchorHeading(block, range, anchor) {
 // 保证锚点行是视口显示的第一行（上方块间距/行高变化时的残余修正）。
 function pushLinesAbove(pane, anchorTopViewport) {
   const pr = pane.getBoundingClientRect();
-  const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, null);
-  let n, maxBottom = -Infinity;
-  while ((n = walker.nextNode())) {
-    if (!n.data || !/\S/.test(n.data)) continue;
-    if (isAnchorHidden(n)) continue;
-    if (!n.parentElement || !n.parentElement.closest("[data-msg-indice]")) continue;
-    const pe = n.parentElement;
-    const er = pe.getBoundingClientRect();
-    if (er.bottom <= pr.top + 0.5) continue;
-    if (er.top >= pr.bottom) continue;
-    const range = document.createRange();
-    range.selectNodeContents(n);
-    const rects = range.getClientRects();
-    for (let i = 0; i < rects.length; i++) {
-      const r = rects[i];
-      if (r.height < 0.5) continue;
-      if (r.bottom <= pr.top + 0.5) continue;
-      if (r.top >= pr.bottom) continue;
-      if (r.top >= anchorTopViewport - 0.5) continue;   // 不是锚点行上方的行
-      if (r.bottom > maxBottom) maxBottom = r.bottom;
+  // 只扫「与视口相交」的消息块：目标行必须 bottom > 视口顶，所以不可能在
+  // 完全位于视口上方的块里；整篇历史 4 万+ 文本节点全扫一次要 ~80ms。
+  const blocks = pane.querySelectorAll("[data-msg-indice]");
+  let maxBottom = -Infinity;
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const block = blocks[bi];
+    const br = block.getBoundingClientRect();
+    if (br.bottom <= pr.top + 0.5) continue;   // 整块在视口上方
+    if (br.top >= pr.bottom) break;            // 整块在视口下方（块按文档顺序）
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (!n.data || !/\S/.test(n.data)) continue;
+      if (isAnchorHidden(n)) continue;
+      const pe = n.parentElement;
+      if (!pe) continue;
+      const er = pe.getBoundingClientRect();
+      if (er.bottom <= pr.top + 0.5) continue;
+      if (er.top >= pr.bottom) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const rects = range.getClientRects();
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        if (r.height < 0.5) continue;
+        if (r.bottom <= pr.top + 0.5) continue;
+        if (r.top >= pr.bottom) continue;
+        if (r.top >= anchorTopViewport - 0.5) continue;   // 不是锚点行上方的行
+        if (r.bottom > maxBottom) maxBottom = r.bottom;
+      }
     }
   }
   if (maxBottom > pr.top + 0.5) pane.scrollTop += (maxBottom - pr.top);
@@ -10377,6 +10402,70 @@ function createHistoryEditor(opts) {
   let raw = [];
   let subName = null;
   let edits = shared ? shared.edits : [];
+  // ── 编辑态懒渲染（性能）──────────────────────────────────────────────
+  // 旧实现进入编辑模式时把「全部可编辑消息」逐条 outerHTML 重建成 .edit-line
+  // （每条消息里的 markdown/公式还要重新 renderMd），随后 restoreMsgAnchor 的
+  // 第一次布局要重排整篇 5MB 级历史：实测进入 1.2~1.7s、其中一次强制布局
+  // 就占 0.5~0.7s（CPU 紧张时能到数秒），表现为鼠标一直保持按下、整栏不动。
+  // 现在只重建「视口上下各一屏」内的消息，滚动到附近再就地补渲染；
+  // 退出（未提交）时用进入前保存的正常态 HTML 原地还原，避免整篇重渲染。
+  let editSettings = null;   // 本次编辑使用的设置快照
+  let editableIdx = null;    // 本次可编辑的 raw 下标集合
+  let renderedIdx = null;    // 已重建为编辑态的下标
+  let baselineHtml = null;   // 下标 -> 进入编辑前的正常态 outerHTML
+  let ensureTimer = null;    // 滚动补渲染节流句柄
+
+  // 把第 i 条消息就地重建为编辑态。
+  // saveBaseline：先记下正常态 HTML（退出时还原）；compensate：用重建前后该
+  // 消息块的顶边差补偿 scrollTop（滚动补渲染上方消息时保持视口内容不跳）。
+  function swapToEditable(i, saveBaseline, compensate) {
+    const m = raw[i];
+    if (!m) return false;
+    const pane = paneNow();
+    const el = historyEl.querySelector(`[data-msg-indice="${i}"]`);
+    if (!el) return false;
+    const beforeTop = compensate && pane ? el.getBoundingClientRect().top : 0;
+    if (saveBaseline && baselineHtml) baselineHtml.set(i, el.outerHTML);
+    el.outerHTML = renderEditableMessage(m, editSettings || getSettings());
+    if (renderedIdx) renderedIdx.add(i);
+    if (compensate && pane) {
+      const next = historyEl.querySelector(`[data-msg-indice="${i}"]`);
+      if (next) {
+        const diff = next.getBoundingClientRect().top - beforeTop;
+        if (diff) pane.scrollTop += diff;
+      }
+    }
+    return true;
+  }
+
+  // 把「视口内 + 下方一屏」内尚未重建的可编辑消息补渲染成编辑态。
+  // 不主动重建视口上方的消息：它们进入视口时再重建，配合 compensate 不会跳。
+  function ensureEditVisible(compensate) {
+    if (!on || !editableIdx || !renderedIdx) return;
+    const pane = paneNow();
+    if (!pane) return;
+    const pr = pane.getBoundingClientRect();
+    const margin = pr.height;
+    const todo = [];
+    raw.forEach((m, i) => {
+      if (!editableIdx.has(i) || renderedIdx.has(i)) return;
+      const el = historyEl.querySelector(`[data-msg-indice="${i}"]`);
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.bottom > pr.top && r.top < pr.bottom + margin) todo.push(i);
+    });
+    todo.forEach((i) => swapToEditable(i, true, !!compensate));
+  }
+
+  // 未提交退出：把本次已重建的消息还原成进入前的正常态 HTML（未重建的本就没动）。
+  function restoreBaseline() {
+    if (!baselineHtml || !baselineHtml.size) return;
+    baselineHtml.forEach((html, i) => {
+      const el = historyEl.querySelector(`[data-msg-indice="${i}"]`);
+      if (el) el.outerHTML = html;
+    });
+    baselineHtml.clear();
+  }
 
   function setBadge(nextMode) {
     mode = nextMode;
@@ -10438,15 +10527,29 @@ function createHistoryEditor(opts) {
 
   function renderEditMode() {
     if (!historyEl) return;
-    const anchor = captureMsgAnchor(paneNow());
-    const settings = getSettings();
-    const editable = computeEditableMessages(raw, settings);
-    raw.forEach((m, i) => {
-      if (!editable.has(i)) return;
-      const el = historyEl.querySelector(`[data-msg-indice="${i}"]`);
-      if (el) el.outerHTML = renderEditableMessage(m, settings);
-    });
-    restoreMsgAnchor(anchor, paneNow());
+    const pane = paneNow();
+    const anchor = captureMsgAnchor(pane);
+    editSettings = getSettings();
+    editableIdx = computeEditableMessages(raw, editSettings);
+    renderedIdx = new Set();
+    baselineHtml = new Map();
+    // 只重建视口上下各一屏内的可编辑消息（其余保持正常态，滚动到附近再补）。
+    if (pane) {
+      const pr = pane.getBoundingClientRect();
+      const margin = pr.height;
+      const todo = [];
+      raw.forEach((m, i) => {
+        if (!editableIdx.has(i)) return;
+        const el = historyEl.querySelector(`[data-msg-indice="${i}"]`);
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        if (r.bottom > pr.top - margin && r.top < pr.bottom + margin) todo.push(i);
+      });
+      todo.forEach((i) => swapToEditable(i, true, false));
+      // 上方块高度变化可能把视口内的块挤出预渲染范围，进入后再补一次。
+      ensureEditVisible(false);
+    }
+    restoreMsgAnchor(anchor, pane);
   }
 
   function bind() {
@@ -10466,7 +10569,15 @@ function createHistoryEditor(opts) {
     historyEl.addEventListener("click", (e) => {
       if (!on) return;
       const line = e.target.closest(".edit-line");
-      if (!line) return;
+      if (!line) {
+        // 懒渲染：滚动到附近但还没重建的普通消息，点一下先就地重建（再点一次进入编辑）。
+        const block = e.target.closest("[data-msg-indice]");
+        if (block && editableIdx && renderedIdx) {
+          const i = +block.getAttribute("data-msg-indice");
+          if (editableIdx.has(i) && !renderedIdx.has(i)) swapToEditable(i, true, true);
+        }
+        return;
+      }
       if (line.closest("details:not([open])")) return;
       e.preventDefault();
       openEditPopup(line, historyEl, (lineEl, text) => {
@@ -10476,12 +10587,30 @@ function createHistoryEditor(opts) {
         }
       }, Object.assign({ paneEl: paneNow() }, popupOpts));
     });
+    // 编辑态懒渲染：滚动到未重建的消息附近时补渲染。120ms 节流，
+    // 避免滚动过程中反复强制布局；用 passive 不阻塞滚动。
+    const paneElRef = paneNow();
+    if (paneElRef) {
+      paneElRef.addEventListener("scroll", () => {
+        if (!on || ensureTimer) return;
+        ensureTimer = setTimeout(() => {
+          ensureTimer = null;
+          if (on) ensureEditVisible(true);
+        }, 120);
+      }, { passive: true });
+    }
   }
 
   // 注册本列的同步渲染函数：另一列应用改动时，本列立刻显示改后的样子。
   if (shared) {
     shared.syncRoots.push((desc) => {
       if (!on) return;
+      // 懒渲染：改动落在本列还没重建的普通消息上时，先补渲染该消息再应用，
+      // 否则 applyEditDescToDom 找不到 .edit-line，另一列的修改会「看不见」。
+      if (desc && editableIdx && renderedIdx
+        && editableIdx.has(desc.msgIndice) && !renderedIdx.has(desc.msgIndice)) {
+        swapToEditable(desc.msgIndice, true, false);
+      }
       applyEditDescToDom(historyEl, desc);
     });
   }
@@ -10518,6 +10647,11 @@ function createHistoryEditor(opts) {
     else edits = [];
     raw = [];
     subName = null;
+    if (ensureTimer) { clearTimeout(ensureTimer); ensureTimer = null; }
+    editSettings = null;
+    editableIdx = null;
+    renderedIdx = null;
+    baselineHtml = null;
     setBadge("off");
   }
 
@@ -10538,8 +10672,9 @@ function createHistoryEditor(opts) {
 
   /* 退出编辑模式（不做「是否提交」二次确认，由调用方决定）：
      · submit=true 且确实有改动 → 提交；失败时沿用常驻报错条；
-     · 无论成功失败都退出编辑态并重拉历史（与单会话行为一致）；
-     · 返回 { ok, hadEdits }，分屏控制器据此决定绿色粒子提示显示在哪。 */
+     · 有提交：提交后重拉历史（内容已变，必须整篇重渲染）；
+     · 无提交：把已重建的消息还原成进入前的正常态 HTML（不再整篇重渲染），
+       保留当前阅读位置。返回 { ok, hadEdits }。 */
   async function exitWith(submit) {
     const hadEdits = edits.length > 0;
     let ok = true;
@@ -10547,9 +10682,16 @@ function createHistoryEditor(opts) {
       const res = await submitEdits();
       ok = !!res.ok;
       if (!ok) showError(res.reason);
+      leave();
+      await opts.reload();
+      return { ok, hadEdits };
     }
+    // 无提交（无改动 / 用户选择不提交）：原地还原，避免 5MB 级历史整篇重渲染。
+    const pane = paneNow();
+    const anchor = captureMsgAnchor(pane);
+    restoreBaseline();
     leave();
-    await opts.reload();
+    restoreMsgAnchor(anchor, pane);
     return { ok, hadEdits };
   }
 
