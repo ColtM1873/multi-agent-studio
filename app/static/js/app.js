@@ -221,7 +221,7 @@ const I18N_EN = {
   "显示「代码输入模式」按钮": "Show the \"Code input mode\" button",
   "开启后，聊天输入框右侧会出现「代码输入模式」按钮；开启该按钮后，在输入框内按 Tab 会插入 4 个空格（而不是切换焦点）。": "When enabled, a \"Code input mode\" button appears next to the chat input. When that button is on, pressing Tab inside the input inserts 4 spaces instead of moving focus.",
   "代码输入模式": "Code input mode",
-  "开启后，在输入框内按 Tab 会插入 4 个空格，而不是把焦点切换到下一个按钮。": "When enabled, pressing Tab inside the input inserts 4 spaces instead of moving focus to the next button.",
+  "开启后，在输入框内按 Tab 会插入 4 个空格宽的缩进（可一次退格整块删除），而不是把焦点切换到下一个按钮。": "When enabled, pressing Tab inside the input inserts a 4-space-wide indent (removable with a single Backspace) instead of moving focus to the next button.",
   "发送框设置": "Message input settings",
   "用于集中管理聊天输入框相关的显示与注入开关。": "Manage display and injection switches related to the chat input box.",
   "开启常用prompt注入功能": "Enable common-prompt injection",
@@ -423,6 +423,27 @@ const I18N_EN = {
   "建议开启隐私遮蔽模式": "Enabling privacy masking mode is recommended",
   "隐私遮蔽模式开启后，所有从浏览器返回给 LLM 的网页内容（DOM、diff 等）以及下方「提示接管」预览块，都会在交给 LLM 之前，把其中出现的、与敏感信息表单「真实内容」相同的文字全部替换为对应的 <名称>，从而完全不向 LLM 暴露这些真实信息。\n\n⚠️ 请慎重填写：不要加入过于常见的信息。例如表单里填了「年龄 → 17」，那么网页里独立的 17 都会被替换成 <年龄>（纯数字/纯英文会做边界判断以减少误伤，例如 2017 不会被替换，但 17 岁会被替换）。请尽量只填写足够独特的内容。": "When privacy masking is on, all web content returned from the browser to the LLM (DOM, diff, etc.) and the 'hint takeover' preview block below will have any text matching a sensitive-info 'real value' replaced with the corresponding <name> before it reaches the LLM, so the real values are never exposed to the LLM.\n\n⚠️ Fill with care: do not add overly common values. For example, if you set 'age → 17', every standalone 17 in web content becomes <age> (pure numbers/English get boundary checks to reduce false hits, e.g. 2017 is left alone but '17 years' is replaced). Prefer values that are unique enough.",
   "字体颜色设置": "Font color settings",
+  "配对符号颜色设置": "Bracket pair color settings",
+  "md渲染颜色设置": "Markdown render color settings",
+  "显示配对符号多彩化": "Colorize bracket pairs in rendered messages",
+  "开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。": "When enabled (default), bracket pairs in streaming output, history, snapshots and edit mode (()[]{}、<>、/* */, LaTeX delimiters, etc.) are colored by nesting level. When disabled, rendered messages revert to plain colors; the input box and edit window stay colored.",
+  "为输入栏、编辑视窗与消息渲染中的配对符号（括号、公式定界符等）着色。同一父括号下的同级括号同色；父与子、同一条嵌套链上的任意两层自动取对比色。": "Colors bracket pairs (parentheses, formula delimiters, etc.) in the input box, edit window and rendered messages. Siblings under the same parent share a color; a parent and its child, and any two levels on the same nesting chain, automatically get contrasting colors.",
+  "所有自定义颜色地位平等，按内容位置循环使用；数量不足时自动补充程序内置色板，保证嵌套层级对比鲜明。": "All custom colors are equal: they are cycled by content position. If there are too few, the built-in palette is appended to keep nested levels clearly contrasting.",
+  "消息渲染颜色池": "Rendered-message color pool",
+  "输入栏编辑颜色池": "Input/edit color pool",
+  "同时渲染全角括号（中文）": "Also colorize full-width CJK brackets",
+  "开启后，本池还会给中文全角括号（）、【】、《》、「」等着色；默认关闭。": "When enabled, this pool also colors full-width Chinese brackets such as （）、【】、《》 and 「」. Off by default.",
+  "尚未自定义颜色，当前使用程序内置色板。": "No custom colors yet; the built-in palette is in use.",
+  "新增颜色": "Add color",
+  "清空本池": "Clear this pool",
+  "标题": "Heading",
+  "引用": "Blockquote",
+  "行内公式": "Inline formula",
+  "展示公式": "Display formula",
+  "未自定义时保持现有主题颜色；仅影响会话里的消息渲染，不影响导出文件。": "Leave a color unset to keep the current theme color. Only affects chat rendering, not exported files.",
+  "若同时开启「显示配对符号多彩化」，公式里的配对符号优先按配对符号颜色渲染。": "If bracket-pair coloring is enabled, bracket symbols inside formulas use the bracket colors first.",
+  "恢复全部默认": "Reset all to defaults",
+  "开启后，在输入框内按 Tab 会插入 4 个空格宽的缩进（可一次退格整块删除），而不是把焦点切换到下一个按钮。": "When enabled, pressing Tab inside the input inserts a 4-space-wide indent (removable with a single Backspace) instead of moving focus to the next button.",
   "聊天图标及称谓自定义": "Chat icons & labels",
   "自定义聊天界面里用户 / 助手 / 思考过程板块的图标与称谓。": "Customize the icons and labels of the user, the assistant and the reasoning section in the chat UI.",
   "用户称谓": "User label",
@@ -3333,6 +3354,625 @@ const RAW_TEXT_TAG_RE = /<(?=\/?(?:title|textarea|script|style|xmp|iframe|noembe
 function guardRawTextTags(s) {
   return String(s == null ? "" : s).replace(RAW_TEXT_TAG_RE, "&lt;");
 }
+/* ================= 配对符号着色（输入栏 / 编辑弹窗 / 渲染消息共用） =================
+   需求：()[]{}<>、/* *\/、LaTeX 的 $ $$ \( \) \[ \] 按嵌套层级多色显示；同一父括号下的
+   同级同色、父与子（以及同一条嵌套链上的任意两层）颜色不同；用户可在设置里自定义
+   颜色池（默认用程序内置色板，对用户不可见）。
+   实现要点：
+   · 扫描器只识别符号、绝不修改原文本；着色只包一层 inline span（只改 color），
+     不改变字体、空白与布局；
+   · 渲染消息走「HTML 层 DOM 文本节点」着色，必须在 md / KaTeX 渲染之后执行，
+     此时 $$ 已被公式渲染吃掉、代码围栏已变成 <pre><code>，不会误判 markdown 语法；
+   · 输入栏 / 编辑弹窗走「透明 textarea + 底层 mirror」，mirror 必须与 textarea 同字体、
+     同内边距、同换行规则；
+   · 颜色索引 = (顶层序号 + 嵌套深度) % 色板长度：同级同色；父子取色板相邻索引
+     （色板已按感知距离排序，相邻 = 对比鲜明）；同一条链在色板长度内不重复。
+   · 中文全角括号由两个颜色池各自的开关控制，默认关闭。 */
+const PAIR_DEFAULT_PALETTE = ["#2563eb", "#4d7c0f", "#dc2626", "#0e7490", "#c026d3", "#059669", "#b45309", "#7c3aed"];
+const PAIR_POOL_KEY = { render: "pair-colors-render", input: "pair-colors-input" };
+const PAIR_FULLWIDTH_KEY = { render: "pair-colors-render-fullwidth", input: "pair-colors-input-fullwidth" };
+const PAIR_POOL_MAX = 64;
+const PAIR_DOM_TEXT_LIMIT = 120000;   // 单个块级作用域超过这个字符数就不着色，避免超长工具结果造出上万个 span
+const PAIR_HTML_SIZE_LIMIT = 800000;  // renderMd 产出的 HTML 上限（防御性）
+const PAIR_MIRROR_TEXT_LIMIT = 200000; // 输入框 mirror 上限；超过后退化为纯文本镜像
+const PAIR_ASCII_OPEN = { "(": "round", "[": "square", "{": "curly" };
+const PAIR_ASCII_CLOSE = { ")": "round", "]": "square", "}": "curly" };
+const PAIR_FULLWIDTH_OPEN = { "（": "）", "【": "】", "《": "》", "〈": "〉", "「": "」", "『": "』", "〔": "〕" };
+const PAIR_FULLWIDTH_CLOSE = {};
+for (const _pairOpenCh of Object.keys(PAIR_FULLWIDTH_OPEN)) {
+  PAIR_FULLWIDTH_CLOSE[PAIR_FULLWIDTH_OPEN[_pairOpenCh]] = _pairOpenCh;
+}
+const PAIR_BLOCK_TAGS = new Set([
+  "P", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "PRE", "BLOCKQUOTE",
+  "TD", "TH", "DT", "DD", "CAPTION", "SUMMARY", "DIV", "SECTION", "ARTICLE",
+  "TABLE", "UL", "OL", "DETAILS", "FIGURE", "FIGCAPTION", "ASIDE", "HEADER",
+  "FOOTER", "NAV", "MAIN",
+]);
+const PAIR_DOM_SKIP_SELECTOR = ".katex-mathml, annotation, script, style, template, textarea, title, svg";
+const PAIR_HINT_RE = /[()\[\]{}<>$\\\/（）【】《》〈〉「」『』〔〕]/;
+
+function normalizePairColor(value, fallback) {
+  let text = String(value == null ? "" : value).trim();
+  if (!text) return fallback;
+  if (!text.startsWith("#")) text = "#" + text;
+  if (/^#[0-9a-f]{3}$/i.test(text)) {
+    text = "#" + text.slice(1).split("").map(ch => ch + ch).join("");
+  }
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : fallback;
+}
+
+/* 读用户颜色池：归一、去重、限量。空数组 = 使用程序内置色板。 */
+function pairPool(scope) {
+  const key = PAIR_POOL_KEY[scope] || PAIR_POOL_KEY.render;
+  let raw = [];
+  try { raw = JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) { raw = []; }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const color = normalizePairColor(item, null);
+    if (!color || seen.has(color)) continue;
+    seen.add(color);
+    out.push(color);
+    if (out.length >= PAIR_POOL_MAX) break;
+  }
+  return out;
+}
+
+function pairFullwidth(scope) {
+  const key = PAIR_FULLWIDTH_KEY[scope] || PAIR_FULLWIDTH_KEY.render;
+  return localStorage.getItem(key) === "1";
+}
+
+/* CIE Lab 感知距离：用于把色板排成「相邻索引对比最强」的顺序。
+   输入输出都是 #rrggbb；距离越大越容易区分。 */
+function pairHexToRgb(hex) {
+  const text = normalizePairColor(hex, "#000000").slice(1);
+  return [0, 2, 4].map(i => parseInt(text.slice(i, i + 2), 16) / 255);
+}
+function pairRgbToLab(rgb) {
+  const lin = rgb.map(v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+  const r = lin[0], g = lin[1], b = lin[2];
+  let x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
+  let y = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 1.0;
+  let z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+  const f = v => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116);
+  x = f(x); y = f(y); z = f(z);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+function pairLabDistance(a, b) {
+  const la = pairRgbToLab(pairHexToRgb(a));
+  const lb = pairRgbToLab(pairHexToRgb(b));
+  return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]);
+}
+/* 最远点遍历：每次都挑「与已选集合最小距离最大」的颜色。
+   注意这只是排序、不是优先级——用户池里的每个颜色都会被循环使用。 */
+function pairContrastOrder(colors) {
+  const rest = colors.slice();
+  if (rest.length <= 2) return rest;
+  const out = [rest.shift()];
+  while (rest.length) {
+    let bestIndex = 0;
+    let bestScore = -1;
+    for (let i = 0; i < rest.length; i++) {
+      let nearest = Infinity;
+      for (const chosen of out) nearest = Math.min(nearest, pairLabDistance(rest[i], chosen));
+      if (nearest > bestScore) { bestScore = nearest; bestIndex = i; }
+    }
+    out.push(rest.splice(bestIndex, 1)[0]);
+  }
+  return out;
+}
+
+/* 有效色板：用户池优先；不足 8 色时补程序内置色（仅用于保证对比度与层级不重复）。
+   结果按 localStorage 原始串缓存：输入/渲染每帧都会取色板，避免重复做 Lab 排序。 */
+const pairPaletteMemo = {
+  render: { sig: null, palette: null },
+  input: { sig: null, palette: null },
+};
+function buildPairPalette(scope) {
+  const poolKey = PAIR_POOL_KEY[scope] || PAIR_POOL_KEY.render;
+  const sig = (localStorage.getItem(poolKey) || "") + "\u0001";
+  const memo = pairPaletteMemo[scope] || pairPaletteMemo.render;
+  if (memo.sig === sig) return memo.palette;
+  const user = pairPool(scope);
+  let palette;
+  if (!user.length) {
+    palette = PAIR_DEFAULT_PALETTE.slice();
+  } else {
+    const base = user.slice();
+    const seen = new Set(base);
+    for (const color of PAIR_DEFAULT_PALETTE) {
+      if (base.length >= 8) break;
+      if (!seen.has(color)) { seen.add(color); base.push(color); }
+    }
+    palette = pairContrastOrder(base);
+  }
+  memo.sig = sig;
+  memo.palette = palette;
+  return palette;
+}
+
+/* 把两套色板写进根节点 CSS 变量（输入 / 渲染各自独立，互不影响）。 */
+function applyPairPaletteVars() {
+  const root = document.documentElement;
+  for (let i = 0; i < PAIR_POOL_MAX; i++) {
+    root.style.removeProperty("--pair-color-render-" + i);
+    root.style.removeProperty("--pair-color-input-" + i);
+  }
+  for (const scope of ["render", "input"]) {
+    const palette = buildPairPalette(scope);
+    palette.forEach((color, index) => {
+      root.style.setProperty("--pair-color-" + scope + "-" + index, color);
+    });
+  }
+}
+
+/* 配对扫描：返回 [{ open, openLen, close, closeLen, depth, topIndex }]。
+   不修改文本；未闭合 / 无对应开括号的符号不产出 pair（保持默认颜色）。 */
+function pairScan(text, opts) {
+  const src = String(text == null ? "" : text);
+  const fullwidth = !!(opts && opts.fullwidth);
+  // 渲染消息的代码块里 $ 常是变量/货币、\( 常是字面反斜杠：由调用方关掉这两种公式
+  // 定界符，避免它们把代码里的括号嵌套深度带偏。输入栏始终开启（用户会写 LaTeX）。
+  const dollars = !(opts && opts.dollars === false);
+  const tex = !(opts && opts.tex === false);
+  const pairs = [];
+  const stack = [];
+  let topSeq = 0;
+  const n = src.length;
+  const openFrame = (type, pos, len) => {
+    const parent = stack[stack.length - 1];
+    const topIndex = parent ? parent.topIndex : topSeq++;
+    stack.push({ type, pos, len, topIndex });
+  };
+  const closeFrame = (type, pos, len) => {
+    for (let k = stack.length - 1; k >= 0; k--) {
+      if (stack[k].type !== type) continue;
+      const frame = stack[k];
+      stack.length = k;
+      pairs.push({
+        type,
+        open: frame.pos, openLen: frame.len,
+        close: pos, closeLen: len,
+        depth: k, topIndex: frame.topIndex,
+      });
+      return true;
+    }
+    return false;
+  };
+  // 不占栈的成对符号（<> 标签、代码注释）：同样继承当前顶层序号与深度
+  const immediate = (type, openPos, openLen, closePos, closeLen) => {
+    const parent = stack[stack.length - 1];
+    pairs.push({
+      type,
+      open: openPos, openLen,
+      close: closePos, closeLen,
+      depth: stack.length,
+      topIndex: parent ? parent.topIndex : topSeq++,
+    });
+  };
+  const sameLine = (from, to) => {
+    const nl = src.indexOf("\n", from);
+    return nl === -1 || nl >= to;
+  };
+  // 单个 $ 的启发式：同行情景 + 非空 + 有数学信号 或 定界符内侧无空白（压制 $5 and $10 这类货币误判）
+  const dollarCloseOk = (openPos, closePos) => {
+    if (!sameLine(openPos, closePos)) return false;
+    const inner = src.slice(openPos + 1, closePos);
+    if (!inner.trim() || inner.length > 400) return false;
+    if (inner.indexOf("$") !== -1) return false;
+    if (/[\\^_{}=]/.test(inner)) return true;
+    return !/^\s/.test(inner) && !/\s$/.test(inner);
+  };
+
+  let i = 0;
+  while (i < n) {
+    const ch = src[i];
+    // 反斜杠序列：\( \) \[ \] 是公式定界符；\{ \} 等转义符号不参与配对；\command 跳过命令名
+    if (ch === "\\") {
+      if (!tex) { i++; continue; }
+      const nx = src[i + 1];
+      if (nx === "\\") { i += 2; continue; }
+      if (nx === "(") { openFrame("texround", i, 2); i += 2; continue; }
+      if (nx === "[") { openFrame("texsquare", i, 2); i += 2; continue; }
+      if (nx === ")") { closeFrame("texround", i, 2); i += 2; continue; }
+      if (nx === "]") { closeFrame("texsquare", i, 2); i += 2; continue; }
+      i += 2;
+      continue;
+    }
+    // 代码块注释 /* ... */
+    if (ch === "/" && src[i + 1] === "*") {
+      const close = src.indexOf("*/", i + 2);
+      if (close !== -1) { immediate("comment", i, 2, close, 2); i = close + 2; continue; }
+    }
+    // HTML 注释 <!-- ... -->
+    if (ch === "<" && src.startsWith("<!--", i)) {
+      const close = src.indexOf("-->", i + 4);
+      if (close !== -1) { immediate("comment", i, 4, close, 3); i = close + 3; continue; }
+    }
+    // $ / $$ 公式定界符
+    if (ch === "$" && dollars) {
+      const isDouble = src[i + 1] === "$";
+      const type = isDouble ? "ddollar" : "dollar";
+      const len = isDouble ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (top && top.type === type) {
+        if (type === "dollar" && !dollarCloseOk(top.pos, i)) {
+          stack.pop();
+        } else {
+          closeFrame(type, i, len);
+        }
+      } else {
+        openFrame(type, i, len);
+      }
+      i += len;
+      continue;
+    }
+    // <>：像标签/类型参数才配对（"<" 后紧跟非空白、">" 前紧邻非空白、不跨行）
+    if (ch === "<") {
+      const nx = src[i + 1];
+      if (nx && !/\s/.test(nx) && nx !== "=" && nx !== "<") {
+        openFrame("angle", i, 1);
+        i++;
+        continue;
+      }
+    }
+    if (ch === ">" && i > 0 && !/\s/.test(src[i - 1])) {
+      const top = stack[stack.length - 1];
+      if (top && top.type === "angle") { closeFrame("angle", i, 1); i++; continue; }
+    }
+    if (PAIR_ASCII_OPEN[ch]) { openFrame(PAIR_ASCII_OPEN[ch], i, 1); i++; continue; }
+    if (PAIR_ASCII_CLOSE[ch]) { closeFrame(PAIR_ASCII_CLOSE[ch], i, 1); i++; continue; }
+    if (fullwidth) {
+      if (PAIR_FULLWIDTH_OPEN[ch]) { openFrame("fw:" + ch, i, 1); i++; continue; }
+      if (PAIR_FULLWIDTH_CLOSE[ch]) { closeFrame("fw:" + PAIR_FULLWIDTH_CLOSE[ch], i, 1); i++; continue; }
+    }
+    i++;
+  }
+  return pairs;
+}
+
+function pairColorIndex(pair, count) {
+  if (!(count > 0)) return 0;
+  return ((pair.topIndex + pair.depth) % count + count) % count;
+}
+
+/* 输入栏 / 编辑弹窗的 mirror HTML：不透明字符原样转义，配对符号包 span。
+   文本里的换行与制表符原样保留（外层用 white-space: pre-wrap + tab-size: 4）。 */
+function renderPairHtml(text, scope) {
+  const src = String(text == null ? "" : text);
+  if (!src) return "";
+  const palette = buildPairPalette(scope);
+  if (!palette.length) return esc(src);
+  if (src.length > PAIR_MIRROR_TEXT_LIMIT) return esc(src);
+  const pairs = pairScan(src, { fullwidth: pairFullwidth(scope) });
+  if (!pairs.length) return esc(src);
+  const colors = new Int16Array(src.length).fill(-1);
+  for (const pair of pairs) {
+    const index = pairColorIndex(pair, palette.length);
+    for (let k = pair.open; k < pair.open + pair.openLen && k < src.length; k++) colors[k] = index;
+    for (let k = pair.close; k < pair.close + pair.closeLen && k < src.length; k++) colors[k] = index;
+  }
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const index = colors[i];
+    let j = i + 1;
+    while (j < src.length && colors[j] === index) j++;
+    const chunk = esc(src.slice(i, j));
+    if (index >= 0) out += `<span class="pair-sym" style="color:var(--pair-color-${scope}-${index})">${chunk}</span>`;
+    else out += chunk;
+    i = j;
+  }
+  return out;
+}
+
+/* 渲染消息：区分两种作用域——
+   · 块级元素：块内文本（含行内 strong/code 等）连续配对；跨块不配对；
+   · .katex：公式内部单独配对（KaTeX 的隐藏 MathML 副本会被跳过）。
+   行内公式不会打断外层块的分组：公式前后的普通文本仍属于同一个块组，
+   所以 "(见 $x$ 的结论)" 这类括号仍能配对。 */
+function pairKatexElement(node, root) {
+  let el = node.parentElement;
+  while (el && el !== root) {
+    if (el.classList && el.classList.contains("katex")) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+function pairBlockElement(node, root) {
+  let el = node.parentElement;
+  while (el && el !== root) {
+    if (PAIR_BLOCK_TAGS.has(el.tagName)) return el;
+    el = el.parentElement;
+  }
+  return root;
+}
+
+function pairSegAt(segs, pos) {
+  let lo = 0, hi = segs.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const seg = segs[mid];
+    if (pos < seg.start) hi = mid - 1;
+    else if (pos >= seg.end) lo = mid + 1;
+    else return seg;
+  }
+  return null;
+}
+
+/* 把一个定界符区间按文本节点切开，记到 byNode（相对节点偏移）。
+   $$、<!-- 这类跨字符定界符可能跨节点，故按位置逐段映射。 */
+function pairAddRange(byNode, segs, start, len, colorIndex) {
+  let pos = start;
+  const end = start + len;
+  while (pos < end) {
+    const seg = pairSegAt(segs, pos);
+    if (!seg) return;
+    const stop = Math.min(end, seg.end);
+    let list = byNode.get(seg.node);
+    if (!list) { list = []; byNode.set(seg.node, list); }
+    list.push({ start: pos - seg.start, end: stop - seg.start, color: colorIndex });
+    pos = stop;
+  }
+}
+
+/* 在同一个文本节点内按「从后往前」拆分并包 span，避免偏移漂移。 */
+function pairWrapNodeRanges(node, ranges, scope) {
+  ranges.sort((a, b) => (b.start - a.start) || (b.end - a.end));
+  const host = node;
+  for (const range of ranges) {
+    if (range.end <= range.start) continue;
+    if (range.start >= host.length) continue;
+    const target = host.splitText(range.start);
+    target.splitText(range.end - range.start);
+    const span = document.createElement("span");
+    span.className = "pair-sym";
+    span.style.color = "var(--pair-color-" + scope + "-" + range.color + ")";
+    target.parentNode.insertBefore(span, target);
+    span.appendChild(target);
+  }
+}
+
+function pairColorizeDom(root, scope) {
+  const palette = buildPairPalette(scope);
+  if (!palette.length) return;
+  const fullwidth = pairFullwidth(scope);
+  const groups = [];
+  const blockGroups = new Map();
+  let lastBlock = null;
+  let lastKatex = null;
+  let katexGroup = null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = null;
+  while ((node = walker.nextNode())) {
+    const value = node.nodeValue;
+    if (!value) continue;
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.closest(PAIR_DOM_SKIP_SELECTOR)) continue;
+    const katexEl = pairKatexElement(node, root);
+    let group;
+    if (katexEl) {
+      if (katexEl !== lastKatex) {
+        katexGroup = { text: "", segs: [], dollars: true, tex: true };
+        groups.push(katexGroup);
+        lastKatex = katexEl;
+      }
+      group = katexGroup;
+    } else {
+      lastKatex = null;
+      katexGroup = null;
+      const blockEl = pairBlockElement(node, root);
+      if (blockEl !== lastBlock) {
+        const isCode = blockEl.tagName === "PRE" || blockEl.tagName === "CODE";
+        const created = { text: "", segs: [], dollars: !isCode, tex: !isCode };
+        groups.push(created);
+        blockGroups.set(blockEl, created);
+        lastBlock = blockEl;
+      }
+      group = blockGroups.get(blockEl);
+    }
+    if (!group) continue;
+    const start = group.text.length;
+    group.text += value;
+    group.segs.push({ node, start, end: start + value.length });
+  }
+  for (const group of groups) {
+    if (group.text.length > PAIR_DOM_TEXT_LIMIT) continue;
+    const pairs = pairScan(group.text, { fullwidth, dollars: group.dollars, tex: group.tex });
+    if (!pairs.length) continue;
+    const byNode = new Map();
+    for (const pair of pairs) {
+      const index = pairColorIndex(pair, palette.length);
+      pairAddRange(byNode, group.segs, pair.open, pair.openLen, index);
+      pairAddRange(byNode, group.segs, pair.close, pair.closeLen, index);
+    }
+    for (const [textNode, ranges] of byNode) pairWrapNodeRanges(textNode, ranges, scope);
+  }
+}
+
+function pairRenderEnabled() {
+  return !(settingsCache && settingsCache.render_pair_symbol_colors === false);
+}
+
+/* 渲染消息的 HTML 后处理入口：解成 DOM → 文本节点着色 → 序列化回 HTML。
+   必须在 md / KaTeX 渲染之后调用；只改 color，不动文本与结构。 */
+function colorizePairHtml(html, scope) {
+  const source = String(html == null ? "" : html);
+  if (!source || source.length > PAIR_HTML_SIZE_LIMIT) return source;
+  if (scope === "render" && !pairRenderEnabled()) return source;
+  if (!PAIR_HINT_RE.test(source)) return source;
+  // 离线 Node 验证脚本会用一个极简的 document 桩加载渲染函数；没有真实 DOM 树时
+  // 直接返回原 HTML（不改变渲染结果，也不让离线测试报错）。
+  if (typeof document === "undefined" || typeof document.createElement !== "function"
+      || typeof document.createTreeWalker !== "function") return source;
+  const box = document.createElement("div");
+  if (!box || typeof box.innerHTML !== "string") return source;
+  box.innerHTML = source;
+  pairColorizeDom(box, scope);
+  return box.innerHTML;
+}
+
+/* 新增颜色池条目时用的随机色（不与现有条目重复；仅 UI 用途，后端无分配逻辑）。 */
+function pairRandomColor(used) {
+  const seen = new Set((used || []).map(color => String(color).toLowerCase()));
+  for (let i = 0; i < 120; i++) {
+    const hue = Math.floor(Math.random() * 360);
+    const sat = 58 + Math.floor(Math.random() * 22);
+    const light = 36 + Math.floor(Math.random() * 16);
+    const color = browserHslToHex(hue / 360, sat / 100, light / 100);
+    if (!seen.has(color)) return color;
+  }
+  return PAIR_DEFAULT_PALETTE[0];
+}
+
+const PAIR_MIRROR_COMPARE_LIMIT = 60000; // 超过此长度不再逐次做「彩色/纯文本等高」量测，直接纯文本镜像
+
+function pairHighlightSize(textarea) {
+  let borderX = 0, borderY = 0;
+  try {
+    const cs = getComputedStyle(textarea);
+    borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+    borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  } catch (e) { /* ignore */ }
+  // clientWidth 已扣掉滚动条与边框；加回边框后正好等于「文本内容 + padding + 边框」，
+  // 与镜像层（box-sizing: border-box、同样的 border/padding）逐像素对齐。
+  return { width: textarea.clientWidth + borderX, height: textarea.clientHeight + borderY };
+}
+
+/* 填充镜像内容。彩色 span 在极少数折行边界会让行数比 textarea 多一行（Chromium 对
+   inline 元素边界的折行处理差异），所以这里用「彩色 / 纯文本等高」做校验：
+   两者内容高度不一致时自动退化为纯文本镜像——宁可这一帧不着色，也绝不与光标错位。 */
+function pairApplyMirrorContent(textarea, highlight, value, scope) {
+  // 仅当内容以换行结尾时补一个零宽空格：pre-wrap 容器才会画出最后那一行，
+  // 与 textarea 的光标行保持一致；普通文本末尾不补，避免零宽字符参与折行。
+  const tail = value.endsWith("\n") ? "\u200b" : "";
+  const plain = esc(value) + tail;
+  let chosen = plain;
+  if (value.length <= PAIR_MIRROR_COMPARE_LIMIT) {
+    const colored = renderPairHtml(value, scope) + tail;
+    if (colored !== plain) {
+      const previousHeight = highlight.style.height;
+      highlight.style.height = "auto";
+      highlight.innerHTML = colored;
+      const coloredHeight = highlight.offsetHeight;
+      highlight.innerHTML = plain;
+      const plainHeight = highlight.offsetHeight;
+      highlight.style.height = previousHeight;
+      if (Math.abs(coloredHeight - plainHeight) <= 1) chosen = colored;
+    }
+  }
+  highlight.innerHTML = chosen;
+  return chosen !== plain;
+}
+
+/* 输入栏 mirror 同步：彩色层贴在透明 textarea 下面，几何 / 滚动逐像素跟随。
+   textarea 自己的文字设为透明、caret 保持可见；输入法组合期间由 .ime-composing
+   回退到原生显示（见 setupMsgHighlight 与 app.css），否则中文组合串不可见。 */
+function syncMsgHighlight() {
+  const editor = $("#msgEditor");
+  const input = $("#msgInput");
+  const highlight = $("#msgInputHighlight");
+  if (!editor || !input || !highlight) return;
+  const size = pairHighlightSize(input);
+  highlight.style.width = size.width + "px";
+  highlight.style.left = input.offsetLeft + "px";
+  highlight.style.top = input.offsetTop + "px";
+  pairApplyMirrorContent(input, highlight, input.value, "input");
+  highlight.style.height = size.height + "px";
+  highlight.scrollTop = input.scrollTop;
+  highlight.scrollLeft = input.scrollLeft;
+  editor.classList.add("hl-ready");
+}
+
+function syncMsgHighlightScroll() {
+  const input = $("#msgInput");
+  const highlight = $("#msgInputHighlight");
+  if (!input || !highlight) return;
+  highlight.scrollTop = input.scrollTop;
+  highlight.scrollLeft = input.scrollLeft;
+}
+
+function setupMsgHighlight() {
+  const editor = $("#msgEditor");
+  const input = $("#msgInput");
+  if (!editor || !input || input._msgHighlightBound) return;
+  input._msgHighlightBound = true;
+  input.addEventListener("input", syncMsgHighlight);
+  input.addEventListener("scroll", syncMsgHighlightScroll);
+  input.addEventListener("compositionstart", () => editor.classList.add("ime-composing"));
+  input.addEventListener("compositionend", () => {
+    editor.classList.remove("ime-composing");
+    syncMsgHighlight();
+  });
+  // 输入栏高度随窗口/布局变化；ResizeObserver 保证 mirror 的宽高与 textarea 一致。
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(() => syncMsgHighlight());
+    observer.observe(input);
+    input._msgHighlightObserver = observer;
+  }
+  syncMsgHighlight();
+}
+
+/* 编辑弹窗的 mirror：与消息输入栏同一套思路，作用域是弹窗内的 textarea。 */
+function setupEditPopupHighlight(popup, textarea) {
+  const editor = popup.querySelector(".edit-popup-editor");
+  const highlight = popup.querySelector(".edit-highlight");
+  if (!editor || !highlight || !textarea) return;
+  const sync = () => {
+    const size = pairHighlightSize(textarea);
+    highlight.style.width = size.width + "px";
+    highlight.style.left = textarea.offsetLeft + "px";
+    highlight.style.top = textarea.offsetTop + "px";
+    pairApplyMirrorContent(textarea, highlight, textarea.value, "input");
+    highlight.style.height = size.height + "px";
+    highlight.scrollTop = textarea.scrollTop;
+    highlight.scrollLeft = textarea.scrollLeft;
+    editor.classList.add("hl-ready");
+  };
+  const syncScroll = () => {
+    highlight.scrollTop = textarea.scrollTop;
+    highlight.scrollLeft = textarea.scrollLeft;
+  };
+  textarea.addEventListener("input", sync);
+  textarea.addEventListener("scroll", syncScroll);
+  textarea.addEventListener("compositionstart", () => editor.classList.add("ime-composing"));
+  textarea.addEventListener("compositionend", () => {
+    editor.classList.remove("ime-composing");
+    sync();
+  });
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(() => sync());
+    observer.observe(textarea);
+    popup._hlObserver = observer;
+  }
+  sync();
+}
+
+/* ===== md 渲染颜色（标题 / 列表符号 / 加粗 / 引用 / 表格边框 / 公式） =====
+   与「字体颜色设置」同一套范式：纯 localStorage 显示偏好，有自定义才写 CSS 变量；
+   未设置时 CSS 回退到现有主题色，观感与改动前完全一致。 */
+const MD_COLOR_FIELDS = [
+  { key: "md-color-heading", css: "--md-h-color", def: "#1f2328" },
+  { key: "md-color-bullet", css: "--md-bullet-color", def: "#1f2328" },
+  { key: "md-color-bold", css: "--md-bold-color", def: "#1f2328" },
+  { key: "md-color-quote", css: "--md-quote-color", def: "#59636e" },
+  { key: "md-color-table-border", css: "--md-table-border", def: "#d1d9e0" },
+  { key: "md-color-inline-math", css: "--md-inline-math-color", def: "#1f2328" },
+  { key: "md-color-display-math", css: "--md-display-math-color", def: "#1f2328" },
+];
+function applyMdColors() {
+  const root = document.documentElement;
+  for (const field of MD_COLOR_FIELDS) {
+    const value = normalizePairColor(localStorage.getItem(field.key), null);
+    if (value) root.style.setProperty(field.css, value);
+    else root.style.removeProperty(field.css);
+  }
+}
+
 function renderMd(text) {
   const t = guardRawTextTags(text);
   if (!md) return esc(t);
@@ -3341,7 +3981,9 @@ function renderMd(text) {
   else if (bareMathEnabled()) html = md.render(autodetectMath(t, false));
   else html = md.render(t);
   // 历史 / 快照 / 子图历史里的用户消息也要渲染公式（纯文本语义不变，只换公式片段）
-  return applyUserMathToHistoryHtml(html);
+  const rendered = applyUserMathToHistoryHtml(html);
+  // 配对符号着色必须放在最后：公式与 markdown 都已渲染完成，不会把 $$ / 代码围栏误判成括号。
+  return colorizePairHtml(rendered, "render");
 }
 
 /* ================= 状态 ================= */
@@ -4744,6 +5386,8 @@ async function openSettings() {
         <button class="btn small" id="setGlobalConfig">${t("全局配置设置")}</button>
         <button class="btn small" id="setAdvanced">${t("进阶设置")}</button>
         <button class="btn small" id="setColors">${t("字体颜色设置")}</button>
+        <button class="btn small" id="setPairColors">${t("配对符号颜色设置")}</button>
+        <button class="btn small" id="setMdColors">${t("md渲染颜色设置")}</button>
         <button class="btn small" id="setChatIdentity">${t("聊天图标及称谓自定义")}</button>
         <button class="btn small" id="setBrowserColors">${t("浏览器颜色自定义")}</button>
         <button class="btn small" id="setCard">${t("Multi-Agent配置卡片 设置")}</button>
@@ -4818,6 +5462,8 @@ async function openSettings() {
   mask.querySelector("#setGlobalConfig").onclick = () => { mask.remove(); openGlobalConfigSettings(); };
   mask.querySelector("#setAdvanced").onclick = () => { mask.remove(); openAdvancedSettings(); };
   mask.querySelector("#setColors").onclick = () => { mask.remove(); openColorSettings(); };
+  mask.querySelector("#setPairColors").onclick = () => { mask.remove(); openPairColorSettings(); };
+  mask.querySelector("#setMdColors").onclick = () => { mask.remove(); openMdColorSettings(); };
   mask.querySelector("#setChatIdentity").onclick = () => { mask.remove(); openChatIdentitySettings(); };
   mask.querySelector("#setBrowserColors").onclick = () => { mask.remove(); openBrowserColorSettings(); };
   mask.querySelector("#setCard").onclick = () => { mask.remove(); openCardSettings(); };
@@ -5603,6 +6249,10 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("聊天界面")}</div>
       <div class="switch-row">
+        <span class="sw-label">🌈 ${t("显示配对符号多彩化")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_pair_colors" ${s.render_pair_symbol_colors !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row">
         <span class="sw-label">🅱️ ${t("渲染用户消息中的加粗记号")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_user_msg_bold" ${s.render_user_message_bold !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -5701,6 +6351,7 @@ async function openAdvancedSettings() {
         search_memory_threshold: clamp01(mask.querySelector("#adv_search_threshold").value, 0.5),
         attach_memory_threshold: clamp01(mask.querySelector("#adv_attach_threshold").value, 0.7),
         render_user_message_bold: mask.querySelector("#adv_user_msg_bold").checked,
+        render_pair_symbol_colors: mask.querySelector("#adv_pair_colors").checked,
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
         msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
         msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
@@ -6116,6 +6767,211 @@ async function openColorSettings() {
     toast(t("设置已保存"));
   };
 }
+
+/* ── 配对符号颜色设置（消息渲染池 / 输入栏编辑池，两套独立） ─────────────
+   UI 参照「浏览器颜色自定义」：列表 + 原生取色器 + 新增/删除/清空；
+   但没有优先级/上移下移——用户所有颜色地位平等，取色由 pairScan 的
+   (顶层序号 + 嵌套深度) % 色板长度 决定。纯 localStorage 显示偏好。 */
+function pairColorRowHtml(color, index) {
+  return `<div class="pair-color-row" data-index="${index}">
+    <span class="pair-color-chip" style="color:${color}" aria-hidden="true">()</span>
+    <input type="color" class="pair-color-input" value="${color}" aria-label="${t("颜色")}">
+    <button type="button" class="btn small danger pair-color-del" title="${t("删除")}">✕</button>
+  </div>`;
+}
+
+function openPairColorSettings() {
+  const pools = { render: pairPool("render"), input: pairPool("input") };
+  const fullwidths = { render: pairFullwidth("render"), input: pairFullwidth("input") };
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  const section = (scope, title, icon) => `
+    <div class="pair-color-section" data-scope="${scope}">
+      <div class="pair-color-title">${icon} ${title}</div>
+      <div class="switch-row pair-color-fw-row">
+        <span class="sw-label">${t("同时渲染全角括号（中文）")} <i class="info-icon">!<span class="tip">${t("开启后，本池还会给中文全角括号（）、【】、《》、「」等着色；默认关闭。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" class="pair-color-fw" ${fullwidths[scope] ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="pair-color-list" id="pairList${scope === "render" ? "Render" : "Input"}"></div>
+      <div class="pair-color-add-row">
+        <button type="button" class="btn small pair-color-add" data-scope="${scope}">＋ ${t("新增颜色")}</button>
+        <button type="button" class="btn small danger pair-color-clear" data-scope="${scope}">${t("清空本池")}</button>
+      </div>
+    </div>`;
+  mask.innerHTML = `
+    <div class="modal pair-color-modal" style="width:640px;max-height:84vh;overflow:auto;" data-modal-key="pairColors">
+      <h3>🎨 ${t("配对符号颜色设置")}</h3>
+      <div class="muted" style="margin-bottom:6px;line-height:1.65;">${t("为输入栏、编辑视窗与消息渲染中的配对符号（括号、公式定界符等）着色。同一父括号下的同级括号同色；父与子、同一条嵌套链上的任意两层自动取对比色。")}</div>
+      <div class="muted" style="margin-bottom:8px;line-height:1.65;">${t("所有自定义颜色地位平等，按内容位置循环使用；数量不足时自动补充程序内置色板，保证嵌套层级对比鲜明。")}</div>
+      ${section("render", t("消息渲染颜色池"), "🖥")}
+      ${section("input", t("输入栏编辑颜色池"), "⌨")}
+      <div class="modal-actions">
+        <div class="spacer" style="flex:1;"></div>
+        <button class="btn" id="pairColorCancel">${t("返回")}</button>
+        <button class="btn primary" id="pairColorSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  const listEls = {
+    render: mask.querySelector("#pairListRender"),
+    input: mask.querySelector("#pairListInput"),
+  };
+  const emptyText = t("尚未自定义颜色，当前使用程序内置色板。");
+  const renderPool = (scope) => {
+    const list = listEls[scope];
+    if (!list) return;
+    if (!pools[scope].length) {
+      list.innerHTML = `<div class="pair-color-empty">${emptyText}</div>`;
+      return;
+    }
+    list.innerHTML = pools[scope].map((color, index) => pairColorRowHtml(color, index)).join("");
+  };
+  renderPool("render");
+  renderPool("input");
+
+  // 取色器 input 事件只更新数组与预览块，不整行重绘（否则原生取色器会关闭）。
+  mask.addEventListener("input", (e) => {
+    const input = e.target.closest(".pair-color-input");
+    if (!input) return;
+    const row = input.closest(".pair-color-row");
+    const scope = input.closest(".pair-color-section").dataset.scope;
+    const index = +row.dataset.index;
+    if (!pools[scope] || !pools[scope][index]) return;
+    const color = normalizePairColor(input.value, pools[scope][index]);
+    pools[scope][index] = color;
+    const chip = row.querySelector(".pair-color-chip");
+    if (chip) chip.style.color = color;
+  });
+  mask.addEventListener("change", (e) => {
+    const box = e.target.closest(".pair-color-fw");
+    if (!box) return;
+    const scope = box.closest(".pair-color-section").dataset.scope;
+    fullwidths[scope] = box.checked;
+  });
+  mask.addEventListener("click", (e) => {
+    const del = e.target.closest(".pair-color-del");
+    if (del) {
+      const row = del.closest(".pair-color-row");
+      const scope = del.closest(".pair-color-section").dataset.scope;
+      const index = +row.dataset.index;
+      pools[scope].splice(index, 1);
+      renderPool(scope);
+      return;
+    }
+    const add = e.target.closest(".pair-color-add");
+    if (add) {
+      const scope = add.dataset.scope;
+      if (pools[scope].length >= PAIR_POOL_MAX) return;
+      pools[scope].push(pairRandomColor(pools[scope]));
+      renderPool(scope);
+      return;
+    }
+    const clear = e.target.closest(".pair-color-clear");
+    if (clear) {
+      pools[clear.dataset.scope] = [];
+      renderPool(clear.dataset.scope);
+    }
+  });
+  mask.querySelector("#pairColorCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#pairColorSave").onclick = () => {
+    for (const scope of ["render", "input"]) {
+      if (pools[scope].length) localStorage.setItem(PAIR_POOL_KEY[scope], JSON.stringify(pools[scope]));
+      else localStorage.removeItem(PAIR_POOL_KEY[scope]);
+      localStorage.setItem(PAIR_FULLWIDTH_KEY[scope], fullwidths[scope] ? "1" : "0");
+    }
+    applyPairPaletteVars();
+    syncMsgHighlight();
+    mask.remove();
+    toast(t("设置已保存"));
+  };
+}
+
+/* ── md 渲染颜色设置（标题 / 列表符号 / 加粗 / 引用 / 表格边框 / 公式） ─────
+   纯 localStorage 显示偏好；未自定义时 CSS 回退到现有主题色，观感不变。 */
+const MD_COLOR_LABELS = {
+  "md-color-heading": "标题",
+  "md-color-bullet": "无序列表符号",
+  "md-color-bold": "加粗",
+  "md-color-quote": "引用",
+  "md-color-table-border": "表格边框",
+  "md-color-inline-math": "行内公式",
+  "md-color-display-math": "展示公式",
+};
+
+function openMdColorSettings() {
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  const rowHtml = (field) => `
+    <div class="switch-row">
+      <span class="sw-label">${t(MD_COLOR_LABELS[field.key] || field.key)}</span>
+      <span class="sw-inline">
+        <input type="color" id="${field.key}" value="${normalizePairColor(localStorage.getItem(field.key), field.def)}">
+        <button type="button" class="btn small" data-md-reset="${field.key}">${t("恢复默认")}</button>
+      </span>
+    </div>`;
+  mask.innerHTML = `
+    <div class="modal" style="width:520px;max-height:84vh;overflow:auto;" data-modal-key="mdColors">
+      <h3>🎨 ${t("md渲染颜色设置")}</h3>
+      <div class="muted" style="margin-bottom:6px;line-height:1.65;">${t("未自定义时保持现有主题颜色；仅影响会话里的消息渲染，不影响导出文件。")}</div>
+      <div class="muted" style="margin-bottom:8px;line-height:1.65;">${t("若同时开启「显示配对符号多彩化」，公式里的配对符号优先按配对符号颜色渲染。")}</div>
+      ${MD_COLOR_FIELDS.map(rowHtml).join("")}
+      <div class="modal-actions">
+        <button class="btn" id="mdColorResetAll">${t("恢复全部默认")}</button>
+        <div class="spacer" style="flex:1;"></div>
+        <button class="btn" id="mdColorCancel">${t("返回")}</button>
+        <button class="btn primary" id="mdColorSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  const dirty = new Set();
+  const inputFor = (key) => mask.querySelector("#" + key);
+  const resetRow = (key) => {
+    const field = MD_COLOR_FIELDS.find(f => f.key === key);
+    const input = inputFor(key);
+    if (field && input) input.value = field.def;
+    dirty.add(key);
+  };
+  mask.addEventListener("input", (e) => {
+    const input = e.target.closest("input[type=color]");
+    if (!input || !input.id) return;
+    dirty.add(input.id);
+    const field = MD_COLOR_FIELDS.find(f => f.key === input.id);
+    if (!field) return;
+    // 即时预览：直接写当前变量；取消时由 applyMdColors() 按 localStorage 还原。
+    const value = normalizePairColor(input.value, field.def);
+    document.documentElement.style.setProperty(field.css, value);
+  });
+  mask.addEventListener("click", (e) => {
+    const reset = e.target.closest("button[data-md-reset]");
+    if (!reset) return;
+    resetRow(reset.dataset.mdReset);
+  });
+  mask.querySelector("#mdColorResetAll").onclick = () => {
+    // 只做「预览 + 标记 dirty」，不立刻写 localStorage：点「返回」时仍能按原设置还原。
+    for (const field of MD_COLOR_FIELDS) {
+      const input = inputFor(field.key);
+      if (input) input.value = field.def;
+      dirty.add(field.key);
+      document.documentElement.style.setProperty(field.css, field.def);
+    }
+  };
+  mask.querySelector("#mdColorCancel").onclick = () => { applyMdColors(); mask.remove(); openSettings(); };
+  mask.querySelector("#mdColorSave").onclick = () => {
+    for (const field of MD_COLOR_FIELDS) {
+      if (!dirty.has(field.key)) continue;
+      const input = inputFor(field.key);
+      const value = input ? normalizePairColor(input.value, null) : null;
+      if (value && value !== field.def) localStorage.setItem(field.key, value);
+      else localStorage.removeItem(field.key);
+    }
+    applyMdColors();
+    mask.remove();
+    toast(t("设置已保存"));
+  };
+}
+
 
 /* ── 聊天界面「图标及称谓」────────────────────────────────────────
    默认值：用户 / Assistant / 🧑 / 🤖 / 🧠；设置项留空即用默认（「用户」的默认值
@@ -10199,6 +11055,7 @@ function restoreMsgAnchor(anchor, pane) {
 function closeEditPopup(root) {
   const scope = root || document;
   $$(".edit-popup", scope).forEach(p => {
+    if (p._hlObserver) { try { p._hlObserver.disconnect(); } catch (e) { /* ignore */ } p._hlObserver = null; }
     rememberEditPopupSize(p.offsetWidth, p.offsetHeight, p._sizeKey, p._sizeSide, p._sizeRatio, p._paneEl ? p._paneEl.clientWidth : 1);
     p.remove();
   });
@@ -10265,7 +11122,10 @@ function openEditPopup(line, historyEl, applyEdit, opts) {
       <button class="btn small primary" data-act="apply">${t("确认改动")}</button>
       <button class="btn small" data-act="cancel">${t("撤销改动")}</button>
     </div>
-    <textarea></textarea>`;
+    <div class="edit-popup-editor">
+      <div class="edit-highlight" aria-hidden="true"></div>
+      <textarea></textarea>
+    </div>`;
   const ta = popup.querySelector("textarea");
   ta.value = raw;
   popup._sizeKey = opts.sizeKey || EDIT_POPUP_SIZE_KEY;
@@ -10291,6 +11151,7 @@ function openEditPopup(line, historyEl, applyEdit, opts) {
   // 盖过 max-width，编辑框仍会跨过竖直分隔线。
   popup.style.minWidth = Math.min(240, maxAllowed) + "px";
   positionEditPopup(popup, rect, pane);
+  setupEditPopupHighlight(popup, ta);
   popup.querySelector('[data-act="apply"]').onclick = () => { applyEdit(line, ta.value); closeEditPopup(pane); };
   popup.querySelector('[data-act="cancel"]').onclick = () => closeEditPopup(pane);
   ta.focus();
@@ -10899,6 +11760,12 @@ async function renderChatView() {
   const viewToken = ++chatViewSeq;
   // 本视图可能被直接重渲染（如切换子会话），旧视图的宽度调整控制器在此之前清理。
   if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
+  // 旧输入栏的 mirror ResizeObserver 也要断开：DOM 会被整块替换，observer 继续持有旧节点会泄漏。
+  const prevMsgInput = $("#msgInput");
+  if (prevMsgInput && prevMsgInput._msgHighlightObserver) {
+    try { prevMsgInput._msgHighlightObserver.disconnect(); } catch (e) { /* ignore */ }
+    prevMsgInput._msgHighlightObserver = null;
+  }
   // 直接重渲染（如切换子会话）也要先清掉列内查找栏/高亮，否则会残留在旧 DOM 的引用上。
   findCloseAll();
   modalGeomScope = "";
@@ -11039,7 +11906,10 @@ async function renderChatView() {
             <div class="date-inject-hint" id="dateInjectHint" style="display:none;"></div>
             <div class="date-inject-hint" id="timeInjectHint" style="display:none;"></div>
             <div class="date-inject-hint common-prompt-hint" id="commonPromptHint" style="display:none;" title="${t("点击查看完整内容")}"></div>
-            <textarea id="msgInput" placeholder="${t("输入消息…")}"></textarea>
+            <div class="msg-editor" id="msgEditor">
+              <div class="msg-highlight" id="msgInputHighlight" aria-hidden="true"></div>
+              <textarea id="msgInput" placeholder="${t("输入消息…")}"></textarea>
+            </div>
             <div class="inject-blocks">
               <div class="inject-block" id="sensitiveInjectBlock" style="display:none;"></div>
               <div class="inject-block" id="takeoverInjectBlock" style="display:none;"></div>
@@ -11051,7 +11921,7 @@ async function renderChatView() {
               <button class="btn small" id="timeInjectBtn" style="display:none;" title="${t("开启后，发送消息时会在用户消息前面拼接当前时间。")}"><span class="date-dot"></span>${t("注入当前时间")}</button>
               <button class="btn small" id="dateInjectBtn" style="display:none;" title="${t("开启后，发送消息时会在用户消息前面拼接当前日期。")}"><span class="date-dot"></span>${t("注入当前日期")}</button>
               <button class="btn small" id="commonPromptInjectBtn" style="display:none;"><span class="date-dot"></span>${t("注入常用prompt")}</button>
-              <button class="btn small" id="codeInputModeBtn" style="display:none;" title="${t("开启后，在输入框内按 Tab 会插入 4 个空格，而不是把焦点切换到下一个按钮。")}"><span class="date-dot"></span>${t("代码输入模式")}</button>
+              <button class="btn small" id="codeInputModeBtn" style="display:none;" title="${t("开启后，在输入框内按 Tab 会插入 4 个空格宽的缩进（可一次退格整块删除），而不是把焦点切换到下一个按钮。")}"><span class="date-dot"></span>${t("代码输入模式")}</button>
             </div>
             <button class="btn small primary" id="sendBtn">${t("发送")}</button>
           </div>
@@ -11822,6 +12692,8 @@ async function renderChatView() {
       } catch (e) { /* 无缓存或读取失败，忽略 */ }
     }
   }
+  // 彩色输入层要在草稿恢复之后挂载，否则首帧镜像拿不到已恢复的文本。
+  setupMsgHighlight();
 
   const zoomPctEl = $("#zoomPct");
   const updateZoomLabel = () => { if (zoomPctEl) zoomPctEl.textContent = zoomPct + "%"; };
@@ -12376,14 +13248,18 @@ async function renderChatView() {
     // 浏览器接管提示已开启但页面内容仍在获取：暂不允许发送（按钮此时也是置灰的，
     // 这里兜底 Enter 键路径），避免发出不含页面内容的消息让 LLM 摸不着头脑。
     if (takeoverHintOn && !takeoverPreviewText) { toast(t("正在获取当前页面内容，请稍候…")); return; }
-    const userText = raw.replace(/\s+$/, "");
+    // 代码输入模式下 Tab 插入的是真正的制表符：textarea 用 tab-size:4 显示成 4 空格宽，
+    // 但退格/选区替换/撤销都由浏览器原生按「一个缩进」处理。发送时再统一展开成 4 个空格
+    // （见下方 userText 口径），因此模型收到的仍是缩进敏感的 4 空格文本。
+    const userTextRaw = raw.replace(/\s+$/, "");
+    const userText = userTextRaw.replace(/\t/g, "    ");
     const injectDate = dateInjectAvailable && dateInjectOn;
     const injectTime = timeInjectAvailable && timeInjectOn;
     const injectCommon = commonPromptEnabled && commonPromptOn && !!commonPromptText;
     const injectTakeover = takeoverHintOn && !!takeoverPreviewText;
     const injectSensitive = sensitiveInjectOn && !!sensitiveInjectText;
     // 开启日期/时间注入 / 常用 prompt 注入 / 浏览器接管提示 / 敏感信息注入后，允许「空输入」发送
-    if (!userText && !injectDate && !injectTime && !injectCommon && !injectTakeover && !injectSensitive) return;
+    if (!userTextRaw.trim() && !injectDate && !injectTime && !injectCommon && !injectTakeover && !injectSensitive) return;
     // 编辑模式：有未保存改动则提示、不发送；无改动则先自动退出编辑模式（与「退出编辑模式」
     // 按钮同一套逻辑），再走正常发送流程，避免在编辑态 DOM 上发送导致流式回复不显示。
     if (editor && editor.isOn()) {
@@ -12406,6 +13282,7 @@ async function renderChatView() {
     if (injectTakeover) content = content ? content + "\n" + takeoverPreviewText : takeoverPreviewText;
     // 发出后立即清空输入框与草稿：用户可在流式进行时输入下一条，两者互不影响
     input.value = "";
+    syncMsgHighlight();
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     saveDraft(S.agentId, "");
     // 新一轮发送只收掉「本会话」上一轮遗留的失败气泡；别的会话的挂起项保留，
@@ -12429,14 +13306,14 @@ async function renderChatView() {
       // 软取消（停止中 → 本轮回 done）不播「回复已完成」气泡与提示音。
       // 正常完成的气泡由 SessionStream 的 done → view.onDone 统一触发（即使从别处触发也能提示）。
       // 停止后修复削掉了还没被消费的用户消息：提示是否回填（复用失败回填气泡）。
-      if (ok.backfill) showFailBubble(userText, sendScope);
+      if (ok.backfill) showFailBubble(userTextRaw, sendScope);
     } else {
       // 真正的失败（连接断开 / 后端 error）：气泡提示是否回填原发送信息。
       // 软取消不再走这里（会正常收到 done）。
       // resendSafe 来自后端 error 事件（只读确认 checkpoint 尾部就是这条还没被回复的
       // 用户消息）：为真时气泡里补一句「可以直接原样重发、程序会自动去重」，
       // 免得用户怕消息重复而不敢重发。
-      showFailBubble(userText, sendScope, { resendSafe: stream.resendSafe });
+      showFailBubble(userTextRaw, sendScope, { resendSafe: stream.resendSafe });
     }
   }
 
@@ -12582,8 +13459,14 @@ async function renderChatView() {
       if (!(codeInputAvailable && codeInputOn)) return;
       e.preventDefault();
       const start = input.selectionStart, end = input.selectionEnd;
-      input.value = input.value.slice(0, start) + "    " + input.value.slice(end);
-      input.selectionStart = input.selectionEnd = start + 4;
+      // 用 execCommand 插入制表符：它会进入浏览器原生 undo 栈，Ctrl+Z 能撤销这次缩进；
+      // 不支持时退回手动拼接（行为一致，只是可能不在 undo 栈里）。
+      let inserted = false;
+      try { inserted = document.execCommand && document.execCommand("insertText", false, "\t"); } catch (err) { inserted = false; }
+      if (!inserted) {
+        input.value = input.value.slice(0, start) + "\t" + input.value.slice(end);
+        input.selectionStart = input.selectionEnd = start + 1;
+      }
       input.dispatchEvent(new Event("input", { bubbles: true }));
       return;
     }
@@ -12600,6 +13483,7 @@ async function renderChatView() {
     const start = input.selectionStart, end = input.selectionEnd;
     input.value = input.value.slice(0, start) + "\n" + input.value.slice(end);
     input.selectionStart = input.selectionEnd = start + 1;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   };
   // 软取消：点一次后进入「停止中」（灰、不可点），等后端把当前节点跑完、
   // 图在 superstep 边界停下并回 done 后，再由 setRunning(false) 恢复「发送」。
@@ -12624,6 +13508,7 @@ async function renderChatView() {
     el.value = cur ? cur + "\n" + pending.text : pending.text;
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     saveDraft(pending.agentId, el.value);
+    syncMsgHighlight();
     el.focus();
   };
   if (failCancelBtn) failCancelBtn.onclick = () => hideFailBubble();
@@ -13572,7 +14457,9 @@ class SessionStream {
         const isSub = typeof msg.source === "string" && msg.source.startsWith("sub:");
         if (isSub && settingsCache && settingsCache.show_sub_agent_tools === false) break;
         this._leaveLoading("thinking", msg.source || "main");
-        const rHtml = buildToolResultHtml(msg.name, msg.content);
+        const rHtmlRaw = buildToolResultHtml(msg.name, msg.content);
+        // 流式工具结果是自己拼的 HTML（不走 renderMd），配对符号着色在这里补一次。
+        const rHtml = pairRenderEnabled() ? colorizePairHtml(rHtmlRaw, "render") : rHtmlRaw;
         if (isSub) this._pushSub(msg.source.replace(/^sub:/, ""), "tool_result", rHtml);
         else this._pushMain("tool_result", rHtml);
         this._schedule();
@@ -13760,7 +14647,10 @@ class SessionStream {
         replyEl._userEl.dataset.summary = String(userText).replace(/\s+/g, " ").trim();
         // 原文（保留换行）：消息目录「单条多行显示」用；历史渲染的块由 renderMd 后处理写同名字段
         replyEl._userEl.dataset.userText = String(userText);
-        replyEl._userEl.innerHTML = `<div class="user-msg-head">${esc(idn.userIcon)} <strong>${esc(idn.userName)}</strong></div><blockquote class="user-msg-quote${userMem ? " has-mem" : ""}">${memBtn}${renderUserMsgText(userText)}</blockquote>${memPanel}`;
+        const userTextHtml = renderUserMsgText(userText);
+        // 流式用户消息不走 renderMd，配对符号着色在这里补一次（与历史渲染同一套开关/色板）。
+        const userColoredHtml = pairRenderEnabled() ? colorizePairHtml(userTextHtml, "render") : userTextHtml;
+        replyEl._userEl.innerHTML = `<div class="user-msg-head">${esc(idn.userIcon)} <strong>${esc(idn.userName)}</strong></div><blockquote class="user-msg-quote${userMem ? " has-mem" : ""}">${memBtn}${userColoredHtml}</blockquote>${memPanel}`;
       }
     }
     for (const seg of this.buffers.segments) {
@@ -14224,6 +15114,8 @@ document.addEventListener("keydown", (e) => {
 
 /* ================= 启动 ================= */
 applyColors();
+applyPairPaletteVars();
+applyMdColors();
 applyMsgSideLine();
 applyCardSettings();
 render();

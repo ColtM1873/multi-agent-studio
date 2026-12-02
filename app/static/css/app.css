@@ -245,7 +245,31 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
   flex: 1; border: none; outline: none; resize: none; padding: 8px 16px;
   font-family: inherit; font-size: 14px; color: var(--text);
   scrollbar-gutter: stable;
+  tab-size: 4;
 }
+/* 消息输入栏：透明 textarea + 底层彩色镜像。镜像与 textarea 必须同字体/同内边距/
+   同换行规则，否则彩色文字会与光标错位；几何由 JS 按 clientWidth/clientHeight 同步。 */
+.input-pane .input-main-left .msg-editor { flex: 1; min-height: 0; position: relative; display: flex; }
+.input-pane .msg-highlight {
+  position: absolute; left: 0; top: 0; box-sizing: border-box;
+  overflow: hidden; pointer-events: none; visibility: hidden;
+  padding: 8px 16px; font-family: inherit; font-size: 14px; line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: break-word;
+  color: var(--text); tab-size: 4;
+}
+.input-pane .msg-editor.hl-ready .msg-highlight { visibility: visible; }
+.input-pane .msg-editor textarea {
+  position: relative; z-index: 1; flex: 1; min-width: 0; min-height: 0;
+  line-height: 1.45; overflow-wrap: break-word;
+}
+.input-pane .msg-editor.hl-ready textarea {
+  color: transparent; caret-color: var(--text); background: transparent;
+}
+/* 文字透明时 ::placeholder 会跟着透明，必须单独给它一个可见颜色 */
+.input-pane .msg-editor.hl-ready textarea::placeholder { color: #9ca3af; opacity: 1; }
+/* 输入法组合期间回退到原生显示，否则中文/日文候选串看不见 */
+.input-pane .msg-editor.ime-composing textarea { color: var(--text); }
+.input-pane .msg-editor.ime-composing .msg-highlight { visibility: hidden; }
 /* 输入区主行：三列 —— 左＝输入框；中＝日期/停止/发送；右＝浏览器工具四按键 */
 .input-pane .input-main { flex: 1; display: flex; min-height: 0; }
 .input-pane .input-main textarea { flex: 1; min-width: 0; }
@@ -483,6 +507,24 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 /* 正文颜色（默认跟随 github-markdown 的 --fgColor-default） */
 .md-body.markdown-body { color: var(--content-color, var(--fgColor-default, #1f2328)); }
 
+/* md 渲染颜色（纯 localStorage 显示偏好；未自定义时 var() 回退到现有主题色，零观感变化） */
+.md-body.markdown-body h1,
+.md-body.markdown-body h2,
+.md-body.markdown-body h3,
+.md-body.markdown-body h4,
+.md-body.markdown-body h5,
+.md-body.markdown-body h6 { color: var(--md-h-color, var(--fgColor-default, #1f2328)); }
+.md-body.markdown-body strong { color: var(--md-bold-color, var(--fgColor-default, #1f2328)); }
+.md-body.markdown-body blockquote { color: var(--md-quote-color, var(--fgColor-muted)); }
+/* 只给无序列表符号上色；有序列表序号保持原样 */
+.md-body.markdown-body ul > li::marker { color: var(--md-bullet-color, currentColor); }
+.md-body.markdown-body table th,
+.md-body.markdown-body table td { border-color: var(--md-table-border, var(--borderColor-default)); }
+.md-body.markdown-body table tr { border-top-color: var(--md-table-border, var(--borderColor-muted)); }
+/* 公式颜色只作用在公式容器；内部配对符号的 span 有自己的 color，优先级更高 */
+.md-body.markdown-body .katex { color: var(--md-inline-math-color, inherit); }
+.md-body.markdown-body .katex-display { color: var(--md-display-math-color, inherit); }
+
 /* 空状态 */
 .empty { text-align: center; color: var(--text-muted); padding: 60px 20px; }
 .empty .big { font-size: 40px; margin-bottom: 10px; }
@@ -705,6 +747,40 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
   .browser-color-row { flex-wrap: wrap; }
   .browser-color-fields { flex-basis: 100%; }
   .browser-color-actions { margin-left: auto; }
+}
+
+/* ── 配对符号颜色设置（消息渲染池 / 输入栏编辑池） ───────────────── */
+.pair-color-section {
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 12px; margin: 10px 0; background: var(--surface);
+}
+.pair-color-title { font-weight: 700; margin-bottom: 4px; }
+.pair-color-fw-row { margin: 2px 0 4px; }
+.pair-color-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.pair-color-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px; background: #f8fafc;
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.pair-color-chip {
+  width: 46px; height: 30px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #fff; border: 1px solid var(--border); border-radius: 8px;
+  font-family: ui-monospace, Consolas, monospace; font-weight: 700; font-size: 13px;
+}
+.pair-color-row input[type="color"] {
+  width: 46px; height: 28px; padding: 0; border: 1px solid var(--border);
+  border-radius: 6px; background: none; cursor: pointer;
+}
+.pair-color-del { margin-left: auto; }
+.pair-color-add-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pair-color-empty {
+  color: var(--text-muted); font-size: 13px; padding: 8px 10px;
+  border: 1px dashed var(--border); border-radius: 8px;
+}
+@media (max-width: 560px) {
+  .pair-color-row { flex-wrap: wrap; }
+  .pair-color-del { margin-left: auto; }
 }
 
 /* ── 消息统计（横向小字） ───────────────── */
@@ -1470,15 +1546,33 @@ body.msg-drawer-resizing-bottom { cursor: row-resize; }
   box-sizing: border-box; resize: both; overflow: hidden;
 }
 .edit-popup .edit-popup-toolbar { display: flex; gap: 8px; margin-bottom: 8px; flex: 0 0 auto; }
+/* 编辑弹窗：透明 textarea + 底层彩色镜像（与消息输入栏同一套；见 app.js 的
+   setupEditPopupHighlight）。镜像与 textarea 必须同字体/同内边距/同边框宽度。 */
+.edit-popup .edit-popup-editor { flex: 1 1 auto; min-height: 60px; position: relative; display: flex; }
 .edit-popup textarea {
+  position: relative; z-index: 1;
   flex: 1 1 auto; width: 100%; min-height: 60px;
   overflow: auto; resize: none;
   font-family: inherit;
   font-size: var(--md-font-size, 15px); line-height: 1.65;
-  white-space: pre-wrap;
+  white-space: pre-wrap; overflow-wrap: break-word;
   border: 1px solid var(--border); border-radius: 8px; padding: 10px;
   color: var(--text); background: #fbfbfd;
+  tab-size: 4;
 }
+.edit-popup .edit-highlight {
+  position: absolute; left: 0; top: 0; box-sizing: border-box;
+  overflow: hidden; pointer-events: none; visibility: hidden;
+  border: 1px solid transparent; border-radius: 8px; padding: 10px;
+  font-family: inherit; font-size: var(--md-font-size, 15px); line-height: 1.65;
+  white-space: pre-wrap; overflow-wrap: break-word;
+  color: var(--text); tab-size: 4;
+}
+.edit-popup-editor.hl-ready .edit-highlight { visibility: visible; }
+.edit-popup-editor.hl-ready { background: #fbfbfd; border-radius: 8px; }
+.edit-popup-editor.hl-ready textarea { color: transparent; caret-color: var(--text); background: transparent; }
+.edit-popup-editor.ime-composing textarea { color: var(--text); }
+.edit-popup-editor.ime-composing .edit-highlight { visibility: hidden; }
 .edit-popup textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,.12); }
 .edit-applied-bubble {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);

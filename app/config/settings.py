@@ -151,6 +151,10 @@ class Settings(BaseModel):
     # 把 **…** 渲染成粗体，其余 markdown（标题、列表、代码等）一律不渲染，
     # 避免破坏界面整齐。消息发送框始终不渲染。纯前端开关，不参与图编译。默认开启。
     render_user_message_bold: bool = True
+    # 渲染消息（历史 / 流式 / 快照 / 编辑内联）里给配对符号（()[]{}<>、/* */、LaTeX 定界符）
+    # 着色；关闭后只影响消息渲染，输入栏与编辑弹窗仍保持彩色。颜色池是纯 localStorage
+    # 显示偏好，本字段只控制「是否渲染」。纯前端开关，不参与图编译，无需 invalidate_all。
+    render_pair_symbol_colors: bool = True
     # 历史浏览时各板块默认展开/折叠
     reasoning_expanded: bool = True
     tool_call_expanded: bool = False
