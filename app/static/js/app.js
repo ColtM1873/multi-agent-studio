@@ -426,6 +426,8 @@ const I18N_EN = {
   "配对符号颜色设置": "Bracket pair color settings",
   "md渲染颜色设置": "Markdown render color settings",
   "显示配对符号多彩化": "Colorize bracket pairs in rendered messages",
+  "染色配对符号加粗显示": "Bold colored bracket pairs",
+  "开启后（默认），输入框与编辑弹窗里已经染色的配对符号会用描边加粗显示，颜色更容易辨认；不影响消息渲染。": "When enabled (default), colored bracket pairs in the input box and edit popup are stroked bold so the colors are easier to tell apart; rendered messages are unaffected.",
   "开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。": "When enabled (default), bracket pairs in streaming output, history, snapshots and edit mode (()[]{}、<>、/* */, LaTeX delimiters, etc.) are colored by nesting level. When disabled, rendered messages revert to plain colors; the input box and edit window stay colored.",
   "为输入栏、编辑视窗与消息渲染中的配对符号（括号、公式定界符等）着色。同一父括号下的同级括号同色；父与子、同一条嵌套链上的任意两层自动取对比色。": "Colors bracket pairs (parentheses, formula delimiters, etc.) in the input box, edit window and rendered messages. Siblings under the same parent share a color; a parent and its child, and any two levels on the same nesting chain, automatically get contrasting colors.",
   "所有自定义颜色地位平等，按内容位置循环使用；数量不足时自动补充程序内置色板，保证嵌套层级对比鲜明。": "All custom colors are equal: they are cycled by content position. If there are too few, the built-in palette is appended to keep nested levels clearly contrasting.",
@@ -3371,10 +3373,14 @@ function guardRawTextTags(s) {
 const PAIR_DEFAULT_PALETTE = ["#2563eb", "#4d7c0f", "#dc2626", "#0e7490", "#c026d3", "#059669", "#b45309", "#7c3aed"];
 const PAIR_POOL_KEY = { render: "pair-colors-render", input: "pair-colors-input" };
 const PAIR_FULLWIDTH_KEY = { render: "pair-colors-render-fullwidth", input: "pair-colors-input-fullwidth" };
+// 输入侧「染色符号加粗显示」：默认开。只作用于输入框 / 编辑弹窗的彩色镜像，
+// 用 text-stroke 描边加粗（不改变字形宽度，避免与 textarea 的光标错位）。
+const PAIR_BOLD_KEY = "pair-bold-input";
 const PAIR_POOL_MAX = 64;
-const PAIR_DOM_TEXT_LIMIT = 120000;   // 单个块级作用域超过这个字符数就不着色，避免超长工具结果造出上万个 span
-const PAIR_HTML_SIZE_LIMIT = 800000;  // renderMd 产出的 HTML 上限（防御性）
 const PAIR_MIRROR_TEXT_LIMIT = 200000; // 输入框 mirror 上限；超过后退化为纯文本镜像
+// 注意：渲染侧不做任何「长度上限」跳过。历史/快照这类大容器走 pairLazyColorize：
+// 先插入未着色的 HTML，再按「可见优先 + 空闲分批」着色，
+// 所以整篇长度不再决定「有没有颜色」，只决定什么时候着色。
 const PAIR_ASCII_OPEN = { "(": "round", "[": "square", "{": "curly" };
 const PAIR_ASCII_CLOSE = { ")": "round", "]": "square", "}": "curly" };
 // LaTeX 定界符尺寸命令：\left...\right 与 \bigl...\bigr 系列。这些命令连同紧跟的
@@ -3447,6 +3453,14 @@ function pairPool(scope) {
 function pairFullwidth(scope) {
   const key = PAIR_FULLWIDTH_KEY[scope] || PAIR_FULLWIDTH_KEY.render;
   return localStorage.getItem(key) === "1";
+}
+
+function pairBoldEnabled() {
+  return localStorage.getItem(PAIR_BOLD_KEY) !== "0";
+}
+
+function applyPairBold() {
+  document.documentElement.classList.toggle("pair-bold-input", pairBoldEnabled());
 }
 
 /* CIE Lab 感知距离：用于把色板排成「相邻索引对比最强」的顺序。
@@ -3827,7 +3841,6 @@ function pairColorizeDom(root, scope) {
     }
   }
   for (const group of groups) {
-    if (group.text.length > PAIR_DOM_TEXT_LIMIT) continue;
     let formulaMask = null;
     if (group.codeRanges && group.codeRanges.length) {
       formulaMask = new Uint8Array(group.text.length);
@@ -3866,12 +3879,103 @@ function pairStripDom(root) {
   parents.forEach(parent => { try { parent.normalize(); } catch (e) { /* ignore */ } });
 }
 
+/* 大容器（历史 / 快照）的懒着色：不做任何「长度上限」跳过。
+   · 首屏：同步只给视口附近（含 1200px 预取）的顶层消息块着色，先出颜色；
+   · 其余块：定时器分批（每批 ~8ms）补齐，不阻塞输入与滚动；
+   · 滚动/缩放：优先补当前可见块。
+   最终所有块都会着色，只是着色时机分散，长历史不会因为「整篇太大」而整段无色。 */
+const pairLazyState = new WeakMap();
+const PAIR_LAZY_MARGIN = 1200;
+const PAIR_LAZY_BATCH_MS = 8;
+
+function pairLazyColorize(container, scope) {
+  if (!container) return;
+  const previous = pairLazyState.get(container);
+  if (previous) { try { previous.destroy(); } catch (e) { /* ignore */ } }
+  if (scope === "render" && !pairRenderEnabled()) return;
+  if (!buildPairPalette(scope).length) return;
+  // 容器还没挂进文档（临时节点）：退化为一次性着色。
+  if (!container.isConnected) { pairColorizeDom(container, scope); return; }
+
+  const pane = container.closest("#historyPane, .history-pane") || null;
+  const pending = Array.from(container.children).filter(el => el && el.nodeType === 1);
+  let destroyed = false;
+  let timer = 0;
+  let scrollTimer = 0;
+
+  const takeVisible = () => {
+    const rootRect = pane ? pane.getBoundingClientRect() : { top: 0, bottom: window.innerHeight || 0 };
+    const top = rootRect.top - PAIR_LAZY_MARGIN;
+    const bottom = rootRect.bottom + PAIR_LAZY_MARGIN;
+    const picked = [];
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const el = pending[i];
+      if (!el.isConnected) { pending.splice(i, 1); continue; }
+      const r = el.getBoundingClientRect();
+      if (r.bottom < top || r.top > bottom) continue;
+      pending.splice(i, 1);
+      picked.unshift(el);
+    }
+    return picked;
+  };
+  const colorizeList = (list) => {
+    for (const el of list) { if (el.isConnected) pairColorizeDom(el, scope); }
+  };
+  const drainBatch = () => {
+    timer = 0;
+    if (destroyed || !pending.length) return;
+    const started = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    while (pending.length) {
+      const el = pending.shift();
+      if (el.isConnected) pairColorizeDom(el, scope);
+      const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+      if (now - started > PAIR_LAZY_BATCH_MS) break;
+    }
+    if (pending.length) scheduleBatch();
+  };
+  const scheduleBatch = () => {
+    if (destroyed || timer) return;
+    timer = setTimeout(drainBatch, 16);
+  };
+  const onScroll = () => {
+    if (destroyed || scrollTimer) return;
+    scrollTimer = setTimeout(() => {
+      scrollTimer = 0;
+      if (destroyed) return;
+      colorizeList(takeVisible());
+      if (pending.length) scheduleBatch();
+    }, 16);
+  };
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    if (pane) pane.removeEventListener("scroll", onScroll);
+    document.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onScroll);
+    if (timer) { clearTimeout(timer); timer = 0; }
+    if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = 0; }
+  };
+  pairLazyState.set(container, { destroy });
+  if (pane) pane.addEventListener("scroll", onScroll, { passive: true });
+  // 捕获阶段兜住所有滚动容器（快照 / 参考列不一定命中上面的 pane）。
+  document.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", onScroll);
+  // 首屏先同步处理可见块（立即有颜色），剩余块交给分批。
+  colorizeList(takeVisible());
+  if (pending.length) scheduleBatch();
+}
+
+/* 历史 / 快照的统一入口：先插入未着色的 HTML，再挂懒着色。 */
+function setHistoryHtml(el, markdown) {
+  if (!el) return;
+  el.innerHTML = renderMd(markdown, { lazy: true });
+  pairLazyColorize(el, "render");
+}
+
 function pairRepairDom(root, scope) {
   if (!root) return;
   pairStripDom(root);
-  if (scope === "render" && !pairRenderEnabled()) return;
-  if (!buildPairPalette(scope).length) return;
-  pairColorizeDom(root, scope);
+  pairLazyColorize(root, scope);
 }
 
 function pairRenderEnabled() {
@@ -3882,7 +3986,7 @@ function pairRenderEnabled() {
    必须在 md / KaTeX 渲染之后调用；只改 color，不动文本与结构。 */
 function colorizePairHtml(html, scope) {
   const source = String(html == null ? "" : html);
-  if (!source || source.length > PAIR_HTML_SIZE_LIMIT) return source;
+  if (!source) return source;
   if (scope === "render" && !pairRenderEnabled()) return source;
   if (!PAIR_HINT_RE.test(source)) return source;
   // 离线 Node 验证脚本会用一个极简的 document 桩加载渲染函数；没有真实 DOM 树时
@@ -4053,7 +4157,7 @@ function applyMdColors() {
   }
 }
 
-function renderMd(text) {
+function renderMd(text, opts) {
   const t = guardRawTextTags(text);
   if (!md) return esc(t);
   let html;
@@ -4063,6 +4167,8 @@ function renderMd(text) {
   // 历史 / 快照 / 子图历史里的用户消息也要渲染公式（纯文本语义不变，只换公式片段）
   const rendered = applyUserMathToHistoryHtml(html);
   // 配对符号着色必须放在最后：公式与 markdown 都已渲染完成，不会把 $$ / 代码围栏误判成括号。
+  // lazy：大容器由调用方（setHistoryHtml）插入 DOM 后再按可见块着色。
+  if (opts && opts.lazy) return rendered;
   return colorizePairHtml(rendered, "render");
 }
 
@@ -6884,6 +6990,10 @@ async function openPairColorSettings() {
         <span class="sw-label">🌈 ${t("显示配对符号多彩化")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="pairColorGlobal" ${settings.render_pair_symbol_colors !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
+      <div class="switch-row pair-color-bold-row" style="margin:-6px 0 12px;">
+        <span class="sw-label">${t("染色配对符号加粗显示")} <i class="info-icon">!<span class="tip">${t("开启后（默认），输入框与编辑弹窗里已经染色的配对符号会用描边加粗显示，颜色更容易辨认；不影响消息渲染。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="pairColorBold" ${pairBoldEnabled() ? "checked" : ""}><span class="track"></span></label>
+      </div>
       ${section("render", t("消息渲染颜色池"), "🖥")}
       ${section("input", t("输入栏编辑颜色池"), "⌨")}
       <div class="modal-actions">
@@ -6963,6 +7073,9 @@ async function openPairColorSettings() {
     }
     applyPairPaletteVars();
     const globalOn = !!(mask.querySelector("#pairColorGlobal") || {}).checked;
+    const boldOn = !!(mask.querySelector("#pairColorBold") || {}).checked;
+    localStorage.setItem(PAIR_BOLD_KEY, boldOn ? "1" : "0");
+    applyPairBold();
     try {
       await saveSettings({ ...settings, render_pair_symbol_colors: globalOn });
     } catch (e) { toast(e.message, true); return; }
@@ -12882,7 +12995,7 @@ async function renderChatView() {
       const h = sel.value
         ? await api(`${base}/subgraphs/${encodeURIComponent(sel.value)}/history`)
         : await api(`${base}/history`);
-      historyEl.innerHTML = renderMd(h.markdown);
+      setHistoryHtml(historyEl, h.markdown);
       injectExportButtons(historyEl);
       restoreMsgAnchor(anchor, pane);
     } catch (e) {
@@ -12937,7 +13050,7 @@ async function renderChatView() {
       stream.renderStream();
     } else {
       const h = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/history`);
-      historyEl.innerHTML = renderMd(h.markdown);
+      setHistoryHtml(historyEl, h.markdown);
       injectExportButtons(historyEl);
       const pane = $("#historyPane");
       const saved = readChatScrollAnchor(S.agentId, S.threadId);
@@ -13026,7 +13139,7 @@ async function renderChatView() {
         const h = sub
           ? await api(`${base}/subgraphs/${encodeURIComponent(sub)}/history`)
           : await api(`${base}/history`);
-        refHistoryEl.innerHTML = renderMd(h.markdown);
+        setHistoryHtml(refHistoryEl, h.markdown);
         injectExportButtons(refHistoryEl);
         restoreMsgAnchor(anchor, refPane);
       } catch (e) {
@@ -13099,7 +13212,7 @@ async function renderChatView() {
         } else {
           const h = await api(`/api/agents/${encodeURIComponent(refAgentId)}/threads/${encodeURIComponent(refThreadId)}/history`);
           if (!initAlive()) return;
-          refHistoryEl.innerHTML = renderMd(h.markdown);
+          setHistoryHtml(refHistoryEl, h.markdown);
           injectExportButtons(refHistoryEl);
           const saved = readChatScrollAnchor(refAgentId, refThreadId);
           if (saved) restorePaneAnchor(refPane, saved);
@@ -13282,7 +13395,7 @@ async function renderChatView() {
     }
     try {
       const h = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/subgraphs/${encodeURIComponent(sel.value)}/history`);
-      $("#historyMd").innerHTML = renderMd(h.markdown);
+      setHistoryHtml($("#historyMd"), h.markdown);
       injectExportButtons($("#historyMd"));
       if (editor && editor.isOn()) { editor.clearEdits(); await editor.refreshData(); }
     } catch (e) { toast(e.message, true); }
@@ -13445,7 +13558,7 @@ async function renderChatView() {
       stream.releaseReply();
       try {
         const h = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/history`);
-        historyEl.innerHTML = renderMd(h.markdown);
+        setHistoryHtml(historyEl, h.markdown);
         injectExportButtons(historyEl);
         sel.value = "";
         while (sel.options.length > 1) sel.remove(1);
@@ -13472,7 +13585,7 @@ async function renderChatView() {
       stream.releaseReply();
       try {
         const h = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/subgraphs/${encodeURIComponent(subAgent)}/history`);
-        historyEl.innerHTML = renderMd(h.markdown);
+        setHistoryHtml(historyEl, h.markdown);
         injectExportButtons(historyEl);
         scrollToLastUserMsg();
       } catch (e) {
@@ -13517,7 +13630,7 @@ async function renderChatView() {
       stream.releaseReply();
       try {
         const h = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/history`);
-        historyEl.innerHTML = renderMd(h.markdown);
+        setHistoryHtml(historyEl, h.markdown);
         injectExportButtons(historyEl);
         sel.value = "";
         while (sel.options.length > 1) sel.remove(1);
@@ -13775,10 +13888,10 @@ async function renderSnapshotView() {
 
   const historyEl = $("#historyMd");
   const renderCurrentChannel = () => {
-    historyEl.innerHTML = renderMd(sel.value ? (subMap[sel.value] || "") : (snap.main || ""));
+    setHistoryHtml(historyEl, sel.value ? (subMap[sel.value] || "") : (snap.main || ""));
     injectExportButtons(historyEl);
   };
-  historyEl.innerHTML = renderMd(snap.main || "");
+  setHistoryHtml(historyEl, snap.main || "");
   injectExportButtons(historyEl);
 
   /* ── 快照内编辑模式：UI/交互与会话页共用 createHistoryEditor，
@@ -14159,7 +14272,7 @@ class SessionStream {
         injectExportButtons(view.historyEl);
         pairRepairDom(view.historyEl, "render");
       } else if (this.historyMarkdown) {
-        view.historyEl.innerHTML = renderMd(this.historyMarkdown);
+        setHistoryHtml(view.historyEl, this.historyMarkdown);
         injectExportButtons(view.historyEl);
       }
       if (!this.replyEl && this.isBusy()) this._ensureReplyEl();
@@ -14330,7 +14443,7 @@ class SessionStream {
         this.baseHtml = null;
         this.replyEl = null;
         if (this.view && this.view.historyEl) {
-          this.view.historyEl.innerHTML = renderMd(this.historyMarkdown);
+          setHistoryHtml(this.view.historyEl, this.historyMarkdown);
           injectExportButtons(this.view.historyEl);
           // 保持用户的阅读位置：原来在底部就跟到底，否则把锚点那一行拉回原处。
           if (pane && pane.isConnected) restorePaneAnchor(pane, anchor);
@@ -14445,7 +14558,7 @@ class SessionStream {
             // 同样是「流式 DOM → 历史渲染」：保持用户当前的阅读位置
             const pane = this._paneEl();
             const anchor = capturePaneAnchor(pane);
-            this.view.historyEl.innerHTML = renderMd(this.historyMarkdown);
+            setHistoryHtml(this.view.historyEl, this.historyMarkdown);
             injectExportButtons(this.view.historyEl);
             if (pane && pane.isConnected) restorePaneAnchor(pane, anchor);
           } else {
@@ -14460,7 +14573,7 @@ class SessionStream {
         if (this.view && this.view.historyEl && this.historyMarkdown
           && (!this.replyEl || this.replyEl.childElementCount === 0)) {
           this.baseHtml = null;
-          this.view.historyEl.innerHTML = renderMd(this.historyMarkdown);
+          setHistoryHtml(this.view.historyEl, this.historyMarkdown);
           injectExportButtons(this.view.historyEl);
           this._ensureReplyEl();
           this.renderStream();
@@ -15206,6 +15319,7 @@ document.addEventListener("keydown", (e) => {
 /* ================= 启动 ================= */
 applyColors();
 applyPairPaletteVars();
+applyPairBold();
 applyMdColors();
 applyMsgSideLine();
 applyCardSettings();

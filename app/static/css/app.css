@@ -270,6 +270,12 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 /* 输入法组合期间回退到原生显示，否则中文/日文候选串看不见 */
 .input-pane .msg-editor.ime-composing textarea { color: var(--text); }
 .input-pane .msg-editor.ime-composing .msg-highlight { visibility: hidden; }
+/* 「染色配对符号加粗显示」（默认开）：用 text-stroke 描边加粗。它只影响绘制、
+   不参与排版，所以镜像与 textarea 的字宽/折行完全一致，不会让光标错位。 */
+html.pair-bold-input .msg-highlight .pair-sym,
+html.pair-bold-input .edit-highlight .pair-sym {
+  -webkit-text-stroke: 0.55px currentColor;
+}
 /* 输入区主行：三列 —— 左＝输入框；中＝日期/停止/发送；右＝浏览器工具四按键 */
 .input-pane .input-main { flex: 1; display: flex; min-height: 0; }
 .input-pane .input-main textarea { flex: 1; min-width: 0; }
