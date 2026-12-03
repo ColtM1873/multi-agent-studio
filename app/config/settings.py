@@ -165,6 +165,16 @@ class Settings(BaseModel):
     export_html: bool = True
     export_html_path: str = ""
     export_html_config: dict = {}
+    # 「导出消息链为连续 HTML 文件」：默认开启。开启后，会话页顶部按钮区出现
+    # 「将消息链导出为连续HTML文件」按钮（分屏模式下左右两列各一个）；点开浮层后可
+    # 勾选消息块，用上面的 export_html_path / export_html_config 生成一份连续排版的
+    # HTML（用户消息 + AI 回复正文，不含思考与工具调用）。
+    # 纯前端显示开关 + 导出端点校验，不参与图编译，无需 invalidate_all。
+    export_chain_html: bool = True
+    # 导出浮层里 HumanMessage / AIMessage(text) 预览各自默认显示的行数（1~50）。
+    # 纯前端展示设置，不参与图编译，无需 invalidate_all。
+    chain_export_human_lines: int = 3
+    chain_export_ai_lines: int = 5
     # 会话页是否显示「将本地md转换为HTML」按钮（用系统文件选择窗口挑一个本地 md，
     # 套用上面的 export_html_config 转成 HTML，写在该 md 文件同目录下）。
     # 纯前端显示开关，不参与图编译，无需 invalidate_all。默认开启。
@@ -419,6 +429,17 @@ class Settings(BaseModel):
             n = int(value)
         except (TypeError, ValueError):
             return 10
+        return max(1, min(50, n))
+
+    @field_validator("chain_export_human_lines", "chain_export_ai_lines", mode="before")
+    @classmethod
+    def _coerce_chain_export_lines(cls, value, info):
+        """消息链导出浮层预览行数：非法值兜底（Human 3 / AI 5），范围钳制到 1~50。"""
+        default = 3 if info.field_name == "chain_export_human_lines" else 5
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return default
         return max(1, min(50, n))
 
 

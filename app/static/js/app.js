@@ -690,6 +690,28 @@ const I18N_EN = {
   "md 输出路径": "MD output path",
   "开启后，浏览历史时每条助手回复下方会出现「导出 md 文件」按钮，可将该回复保存为 Markdown 文件。": "When enabled, an 'Export MD' button appears below each assistant reply in history to save it as a Markdown file.",
   "生成 md 文件的输出目录（绝对路径）。": "Output directory (absolute path) where generated MD files are saved.",
+  "导出消息链为HTML文件": "Export message chain as HTML",
+  "将消息链导出为连续HTML文件": "Export message chain as continuous HTML",
+  "把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。": "Export this session's message chain (user messages + AI reply text, excluding reasoning and tool calls) as one continuously laid-out HTML file; click to open it and pick the message blocks to export.",
+  "当前会话正在流式输出，请等待本轮输出结束后再导出": "This session is still streaming. Please wait until the current round finishes before exporting.",
+  "没有可导出的消息（消息链为空）": "No messages to export (the message chain is empty).",
+  "没有可导出的消息（该快照可能生成于旧版本，未保存 AI 正文原文）": "No messages to export (this snapshot may come from an old version that did not save the original AI reply text).",
+  "把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。": "Export this snapshot's message chain (user messages + AI reply text, excluding reasoning and tool calls) as one continuously laid-out HTML file; click to open it and pick the message blocks to export.",
+  "勾选要导出的消息块：每条用户消息与其后的 AI 回复正文为一个消息块；只有一个 AI 回复时整块点击即可选中，有多个 AI 回复时外框/用户消息区域控制整块、内部各条 AI 可单独勾选（每块至少保留一条）。": "Pick the message blocks to export: each user message plus the AI reply text after it forms one block. With a single AI reply, click anywhere in the block to select it; with several AI replies, the outer frame / user-message area toggles the whole block and each AI reply can be ticked separately (at least one per block).",
+  "全选": "Select all",
+  "清空选择": "Clear selection",
+  "导出HTML": "Export HTML",
+  "每个消息块至少要保留一条 AI 回复": "Each message block must keep at least one AI reply selected.",
+  "请至少选择一个消息块": "Please select at least one message block.",
+  "导出中…": "Exporting…",
+  "启用「导出消息链为HTML文件」": "Enable \"Export message chain as HTML\"",
+  "开启后（默认），会话页顶部按钮区会出现「将消息链导出为连续HTML文件」按钮；分屏模式下左右两列各一个。关闭后按钮不再显示，已保存的消息与设置不受影响。": "When enabled (default), an \"Export message chain as continuous HTML\" button appears in the chat view's top button area; in split mode each column gets one. When disabled, the button is hidden; saved messages and settings are unaffected.",
+  "浮层预览行数": "Preview line counts in the picker",
+  "HumanMessage 显示行数": "HumanMessage preview lines",
+  "导出浮层里每条用户消息（HumanMessage）默认显示的行数（1~50，默认 3）。超出的内容在最后一行末尾显示省略号。": "Default number of lines shown for each user message (HumanMessage) in the export picker (1–50, default 3). Overflow is clipped with an ellipsis at the end of the last line.",
+  "AIMessage 显示行数": "AIMessage preview lines",
+  "导出浮层里每条 AI 回复正文（AIMessage 的 text 内容，不含思考与工具调用）默认显示的行数（1~50，默认 5）。超出的内容在最后一行末尾显示省略号。": "Default number of lines shown for each AI reply text (AIMessage text content, excluding reasoning and tool calls) in the export picker (1–50, default 5). Overflow is clipped with an ellipsis at the end of the last line.",
+  "导出时使用系统设置里的「HTML 输出路径」与「HTML 转换配置表」：用户消息以引用块（含聊天称谓标题）融入 AI 回复之间，连续排版、不强制分页，尽量节约纸张。输出路径为空时无法导出。": "Export uses \"HTML output path\" and \"HTML export config\" from system settings: user messages are mixed into the AI replies as blockquotes (with the chat identity label), laid out continuously without forced page breaks to save paper. Export fails when the output path is empty.",
   "显示转换本地md按钮": "Show the \"Convert local md to HTML\" button",
   "开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为HTML」按钮：点它可从本机选择一个 .md 文件，用上面的「HTML 转换配置表」把它转成可打印 HTML，并保存在该 md 文件同目录下（同名 .html；已存在时另存为带时间戳的文件）。": "When enabled, a \"Convert local md to HTML\" button appears to the left of \"Edit session common prompt\" in the chat view. Click it to pick a local .md file; it is converted into a printable HTML with the \"HTML export config\" above and saved next to the md file (same name .html; a timestamped file is created instead if it already exists).",
   "将本地md转换为HTML": "Convert local md to HTML",
@@ -2512,6 +2534,247 @@ function injectExportButtons(rootEl) {
     }
     block.appendChild(wrap);
   });
+}
+
+/* ================= 消息链导出为连续 HTML（选块浮层） =================
+   需求：会话页顶部「将消息链导出为连续HTML文件」按钮 → 浮层展示整个消息链，
+   一条用户消息 + 其后的 AI 正文为一个「消息块」；勾选后交给后端用「HTML 输出路径」
+   与「HTML 转换配置表」生成一份连续排版、适合打印学习的 HTML。
+   消息数据来自 /message-chain（后端按 checkpoint 整理），不依赖历史 DOM 里的
+   data-md-b64（后者只在「转换 HTML / 导出 md」开启时才存在）。 */
+function chainExportClampLines(v, def) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.min(50, Math.max(1, n)) : def;
+}
+
+function chainExportCheckHTML() {
+  return `<span class="chain-check" aria-hidden="true"></span>`;
+}
+
+/* 浮层预览只显示 N 行：先压掉空行（与「消息目录单条多行显示」同一口径），
+   否则原文里的段落空行也会被 -webkit-line-clamp 算进行数，看起来就像
+   「设置 5 行却只显示 3 行」。导出时仍使用未压缩的原文。 */
+function chainPreviewText(raw) {
+  return compactMsgDirectoryLines(String(raw == null ? "" : raw)).trim();
+}
+
+/* 旧版（v1）快照没有保存原始消息，只有当时渲染好的 Markdown：从当前通道的
+   历史 DOM 里按「用户消息块 + 其后的 AI 正文」提取。AI 原文取自
+   `.ai-msg-block[data-md-b64]`（与「导出 md 文件」按钮完全同一个数据源），
+   因此 v1 快照能导出 md 时，就同样能导出消息链。 */
+function chainBlocksFromSnapshotDom(rootEl) {
+  const blocks = [];
+  let current = null;
+  $$(".user-msg-block, .ai-msg-block", rootEl).forEach((node) => {
+    if (node.classList.contains("user-msg-block")) {
+      const quote = node.querySelector(".user-msg-quote");
+      const raw = (quote && quote.dataset.userText)
+        || node.dataset.userText
+        || node.dataset.summary
+        || (quote ? quote.textContent : "")
+        || "";
+      current = { human: { text: raw }, ais: [] };
+      blocks.push(current);
+      return;
+    }
+    if (!current || !node.classList.contains("ai-msg-block")) return;
+    const b64 = node.dataset.mdB64;
+    if (!b64) return;
+    const text = b64ToUtf8(b64);
+    if (text && text.trim()) current.ais.push({ text });
+  });
+  return blocks.filter((b) => b.ais.length);
+}
+
+/* 生成一个消息块的 HTML。single = 块内只有一条 AI 正文（整块点击）；
+   multi = 有多条 AI 正文（HumanMessage 区域/外框选整块，内部各条可单独勾选）。 */
+function chainExportBlockHTML(block, bi, humanLines, aiLines, labels) {
+  const ais = (block && block.ais) || [];
+  const multi = ais.length > 1;
+  const humanText = (block && block.human && block.human.text) || "";
+  const humanBody = humanText
+    ? `<div class="chain-text" style="-webkit-line-clamp:${humanLines}">${renderUserMsgText(chainPreviewText(humanText), true)}</div>`
+    : `<div class="chain-text muted">${t("（空消息）")}</div>`;
+  const aiHTML = ais.map((ai, k) => `
+      <div class="chain-ai-item on" data-ai="${k}">
+        ${multi ? chainExportCheckHTML() : ""}
+        <div class="chain-ai-body">
+          <div class="chain-ai-label">${esc(labels.assistantIcon)} ${esc(labels.assistantName)}</div>
+          <div class="chain-text" style="-webkit-line-clamp:${aiLines}">${renderUserMsgText(chainPreviewText(ai && ai.text), true)}</div>
+        </div>
+      </div>`).join("");
+  if (!multi) {
+    return `<div class="chain-block single on" data-block="${bi}">
+      <div class="chain-block-head">
+        ${chainExportCheckHTML()}
+        <div class="chain-human-body">
+          <div class="chain-human-label">${esc(labels.userIcon)} ${esc(labels.userName)}</div>
+          ${humanBody}
+        </div>
+      </div>
+      <div class="chain-ai-list">${aiHTML}</div>
+    </div>`;
+  }
+  return `<div class="chain-block multi on" data-block="${bi}">
+    <div class="chain-human">
+      ${chainExportCheckHTML()}
+      <div class="chain-human-body">
+        <div class="chain-human-label">${esc(labels.userIcon)} ${esc(labels.userName)}</div>
+        ${humanBody}
+      </div>
+    </div>
+    <div class="chain-ai-list">${aiHTML}</div>
+  </div>`;
+}
+
+/* 打开「将消息链导出为连续HTML文件」浮层（会话页与快照页共用）。
+   opts: {
+     loadBlocks: async () => [{human:{text}, ais:[{text}]}],   // 取当前要展示的消息链
+     exportPayload: async (blocks, title) => 文件路径,          // 真正落盘（会话/快照各自的端点）
+     title, busy（可选，函数）, emptyMessage（可选）
+   } */
+let chainExportPickerOpening = false;   // 防止连点两次同时打开两个浮层
+async function openChainExportPicker(opts) {
+  const o = opts || {};
+  if (typeof o.loadBlocks !== "function" || typeof o.exportPayload !== "function") return;
+  if (chainExportPickerOpening) return;
+  if (typeof o.busy === "function" && o.busy()) {
+    toast(t("当前会话正在流式输出，请等待本轮输出结束后再导出"));
+    return;
+  }
+  let blocks;
+  chainExportPickerOpening = true;
+  try {
+    blocks = (await o.loadBlocks()) || [];
+  } catch (e) { chainExportPickerOpening = false; toast(e.message, true); return; }
+  chainExportPickerOpening = false;
+  if (!blocks.length) {
+    toast(o.emptyMessage || t("没有可导出的消息（消息链为空）"));
+    return;
+  }
+
+  let st = settingsCache;
+  try { st = await getSettings(); } catch (e) { st = st || {}; }
+  const humanLines = chainExportClampLines(st.chain_export_human_lines, 3);
+  const aiLines = chainExportClampLines(st.chain_export_ai_lines, 5);
+  const labels = chatIdentity();
+
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = `
+    <div class="modal chain-pick-modal" data-modal-key="chainExport">
+      <h3>🧾 ${t("将消息链导出为连续HTML文件")}</h3>
+      <div class="muted chain-pick-sub">${t("勾选要导出的消息块：每条用户消息与其后的 AI 回复正文为一个消息块；只有一个 AI 回复时整块点击即可选中，有多个 AI 回复时外框/用户消息区域控制整块、内部各条 AI 可单独勾选（每块至少保留一条）。")}</div>
+      <div class="chain-pick-list" id="chainPickList">${blocks.map((b, i) => chainExportBlockHTML(b, i, humanLines, aiLines, labels)).join("")}</div>
+      <div class="modal-actions chain-pick-actions">
+        <button class="btn small" id="chainPickAll" type="button">${t("全选")}</button>
+        <button class="btn small" id="chainPickNone" type="button">${t("清空选择")}</button>
+        <button class="btn" id="chainPickCancel" type="button">${t("取消")}</button>
+        <button class="btn primary" id="chainPickExport" type="button">${t("导出HTML")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  const listEl = mask.querySelector("#chainPickList");
+  // 默认全选：用户多半想导出整条问答链，需要缩小范围时再逐块取消。
+  const state = blocks.map((b) => ({ on: true, ais: (b.ais || []).map(() => true) }));
+
+  const syncBlock = (bi) => {
+    const el = listEl.querySelector(`.chain-block[data-block="${bi}"]`);
+    if (!el) return;
+    const st2 = state[bi];
+    el.classList.toggle("on", st2.on);
+    $$(".chain-ai-item", el).forEach((item) => {
+      const ai = parseInt(item.dataset.ai, 10);
+      item.classList.toggle("on", st2.on && !!st2.ais[ai]);
+    });
+  };
+  const toggleBlock = (bi) => {
+    const st2 = state[bi];
+    st2.on = !st2.on;
+    // 整块开关是「全选 / 取消」语义：打开时把块内所有 AI 正文都选上。
+    st2.ais = (blocks[bi].ais || []).map(() => st2.on);
+    syncBlock(bi);
+  };
+  const toggleAi = (bi, ai) => {
+    const st2 = state[bi];
+    if (!st2.on) {
+      // 块整体未选中时点内部某条 AI：直接打开该块，但只选这一条。
+      st2.on = true;
+      st2.ais = (blocks[bi].ais || []).map(() => false);
+      st2.ais[ai] = true;
+      syncBlock(bi);
+      return;
+    }
+    if (st2.ais[ai]) {
+      if (st2.ais.filter(Boolean).length <= 1) {
+        toast(t("每个消息块至少要保留一条 AI 回复"));
+        return;
+      }
+      st2.ais[ai] = false;
+    } else {
+      st2.ais[ai] = true;
+    }
+    syncBlock(bi);
+  };
+  listEl.addEventListener("click", (ev) => {
+    const blk = ev.target.closest(".chain-block");
+    if (!blk) return;
+    const bi = parseInt(blk.dataset.block, 10);
+    const aiItem = ev.target.closest(".chain-ai-item");
+    if (aiItem && blk.classList.contains("multi") && aiItem.closest(".chain-block") === blk) {
+      ev.stopPropagation();
+      toggleAi(bi, parseInt(aiItem.dataset.ai, 10));
+      return;
+    }
+    toggleBlock(bi);
+  });
+
+  mask.querySelector("#chainPickAll").onclick = () => {
+    state.forEach((st2, bi) => {
+      st2.on = true;
+      st2.ais = (blocks[bi].ais || []).map(() => true);
+      syncBlock(bi);
+    });
+  };
+  mask.querySelector("#chainPickNone").onclick = () => {
+    state.forEach((st2, bi) => {
+      st2.on = false;
+      st2.ais = (blocks[bi].ais || []).map(() => false);
+      syncBlock(bi);
+    });
+  };
+  const close = () => mask.remove();
+  mask.querySelector("#chainPickCancel").onclick = close;
+  mask.addEventListener("click", (ev) => { if (ev.target === mask) close(); });
+
+  const exportBtn = mask.querySelector("#chainPickExport");
+  exportBtn.onclick = async () => {
+    const payloadBlocks = [];
+    blocks.forEach((b, bi) => {
+      const st2 = state[bi];
+      if (!st2.on) return;
+      const ais = (b.ais || []).filter((_, ai) => st2.ais[ai]).map((ai) => String((ai && ai.text) || ""));
+      if (!ais.length) return;
+      payloadBlocks.push({ human: String((b.human && b.human.text) || ""), ais });
+    });
+    if (!payloadBlocks.length) {
+      toast(t("请至少选择一个消息块"), true);
+      return;
+    }
+    const original = exportBtn.textContent;
+    exportBtn.disabled = true;
+    exportBtn.textContent = `⏳ ${t("导出中…")}`;
+    try {
+      const path = await o.exportPayload(payloadBlocks, o.title || "");
+      toast(`${t("已生成 HTML")}：${path}`);
+      close();
+    } catch (e) {
+      toast(e.message, true);
+      exportBtn.disabled = false;
+      exportBtn.textContent = original;
+    }
+  };
 }
 
 /* 未保存提醒 */
@@ -5581,7 +5844,7 @@ async function openSettings() {
           <span class="sw-label">🖨 ${t("转换 HTML")} <i class="info-icon">!<span class="tip">${t("开启后，浏览历史时每条助手回复下方会出现「转换 HTML」按钮，可将该回复转成可打印的 HTML 文件。")}</span></i></span>
           <label class="toggle"><input type="checkbox" id="set_export_html" ${s.export_html ? "checked" : ""}><span class="track"></span></label>
         </div>
-        <div id="exportHtmlFields" style="${s.export_html ? "" : "display:none;"}">
+        <div id="exportHtmlFields" style="${(s.export_html || s.export_chain_html !== false) ? "" : "display:none;"}">
           <div class="switch-row">
             <span class="sw-label">${t("HTML 输出路径")} <i class="info-icon">!<span class="tip">${t("生成 HTML 文件的输出目录（绝对路径）。")}</span></i></span>
             <input type="text" id="set_export_html_path" value="${esc(s.export_html_path || "")}" placeholder="例如 C:\\Agent_WorkPlace\\html">
@@ -5656,7 +5919,8 @@ async function openSettings() {
         <button class="btn small" id="setChatIdentity">${t("聊天图标及称谓自定义")}</button>
         <button class="btn small" id="setBrowserColors">${t("浏览器颜色自定义")}</button>
         <button class="btn small" id="setCard">${t("Multi-Agent配置卡片 设置")}</button>
-        <button class="btn small" id="setHtmlConfig" style="${(s.export_html || s.show_local_md_convert_button !== false) ? "" : "display:none;"}">${t("HTML 转换配置表")}</button>
+        <button class="btn small" id="setHtmlConfig" style="${(s.export_html || s.export_chain_html !== false || s.show_local_md_convert_button !== false) ? "" : "display:none;"}">${t("HTML 转换配置表")}</button>
+        <button class="btn small" id="setChainExport">🧾 ${t("导出消息链为HTML文件")}</button>
         <button class="btn small" id="setToolResultDisplay">${t("工具调用结果显示设置")}</button>
       </div>
       <div class="modal-actions" style="margin-top:10px;">
@@ -5668,18 +5932,26 @@ async function openSettings() {
   document.body.appendChild(mask);
   mask.querySelector("#set_mem").addEventListener("change", e => { mask.querySelector("#set_memnum").disabled = !e.target.checked; });
   mask.querySelector("#set_sound").addEventListener("change", e => playSound(e.target.value));
-  // 「HTML 转换配置表」同时服务「转换 HTML」（历史消息按钮）与「将本地md转换为HTML」，任一开启即可见
+  // 「HTML 转换配置表」同时服务「转换 HTML」（历史消息按钮）、「将本地md转换为HTML」与
+  // 「导出消息链为HTML文件」，任一开启即可见。
+  const chainExportOn = s.export_chain_html !== false;
   const syncHtmlConfigBtn = () => {
     const on = mask.querySelector("#set_export_html").checked
-      || mask.querySelector("#set_local_md_convert").checked;
+      || mask.querySelector("#set_local_md_convert").checked
+      || chainExportOn;
     mask.querySelector("#setHtmlConfig").style.display = on ? "" : "none";
   };
-  mask.querySelector("#set_export_html").addEventListener("change", e => {
-    const on = e.target.checked;
+  // 「HTML 输出路径」同时服务「转换 HTML」与「导出消息链为HTML文件」，任一开启都要能填。
+  const syncExportHtmlFields = () => {
+    const on = mask.querySelector("#set_export_html").checked || chainExportOn;
     mask.querySelector("#exportHtmlFields").style.display = on ? "" : "none";
+  };
+  mask.querySelector("#set_export_html").addEventListener("change", e => {
+    syncExportHtmlFields();
     syncHtmlConfigBtn();
   });
   mask.querySelector("#set_local_md_convert").addEventListener("change", syncHtmlConfigBtn);
+  mask.querySelector("#setChainExport").onclick = () => { mask.remove(); openChainExportSettings(); };
   mask.querySelector("#set_export_md").addEventListener("change", e => {
     mask.querySelector("#exportMdFields").style.display = e.target.checked ? "" : "none";
   });
@@ -7827,6 +8099,69 @@ async function openHtmlConfigSettings() {
   mask.querySelector("#cfgSave").onclick = async () => {
     try {
       await saveSettings({ ...s, export_html_config: collect() });
+      mask.remove();
+      toast(t("设置已保存"));
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* 「导出消息链为HTML文件」子菜单：顶部开关（默认开启）+ 浮层里两种 Message 的预览行数。
+   导出本身复用系统设置里的「HTML 输出路径」与「HTML 转换配置表」，这里不重复设置。 */
+async function openChainExportSettings() {
+  let s;
+  try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  const clamp = (v, def) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) ? Math.min(50, Math.max(1, n)) : def;
+  };
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = `
+    <div class="modal" style="width:560px;" data-modal-key="chainExportSettings">
+      <h3>🧾 ${t("导出消息链为HTML文件")}</h3>
+      <div class="switch-row">
+        <span class="sw-label">${t("启用「导出消息链为HTML文件」")} <i class="info-icon">!<span class="tip">${t("开启后（默认），会话页顶部按钮区会出现「将消息链导出为连续HTML文件」按钮；分屏模式下左右两列各一个。关闭后按钮不再显示，已保存的消息与设置不受影响。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="chainSetEnabled" ${s.export_chain_html !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div id="chainSetFields" style="${s.export_chain_html !== false ? "" : "display:none;"}">
+        <div class="muted" style="margin:10px 0 2px;">${t("浮层预览行数")}</div>
+        <div class="switch-row">
+          <span class="sw-label">${t("HumanMessage 显示行数")} <i class="info-icon">!<span class="tip">${t("导出浮层里每条用户消息（HumanMessage）默认显示的行数（1~50，默认 3）。超出的内容在最后一行末尾显示省略号。")}</span></i></span>
+          <span class="sw-inline"><input type="number" id="chainSetHumanLines" min="1" max="50" step="1" value="${clamp(s.chain_export_human_lines, 3)}"></span>
+        </div>
+        <div class="switch-row">
+          <span class="sw-label">${t("AIMessage 显示行数")} <i class="info-icon">!<span class="tip">${t("导出浮层里每条 AI 回复正文（AIMessage 的 text 内容，不含思考与工具调用）默认显示的行数（1~50，默认 5）。超出的内容在最后一行末尾显示省略号。")}</span></i></span>
+          <span class="sw-inline"><input type="number" id="chainSetAiLines" min="1" max="50" step="1" value="${clamp(s.chain_export_ai_lines, 5)}"></span>
+        </div>
+        <div class="muted" style="margin:10px 0 0;line-height:1.65;">${t("导出时使用系统设置里的「HTML 输出路径」与「HTML 转换配置表」：用户消息以引用块（含聊天称谓标题）融入 AI 回复之间，连续排版、不强制分页，尽量节约纸张。输出路径为空时无法导出。")}</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="chainSetCancel">${t("返回")}</button>
+        <button class="btn primary" id="chainSetSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const syncFields = () => {
+    const on = mask.querySelector("#chainSetEnabled").checked;
+    mask.querySelector("#chainSetFields").style.display = on ? "" : "none";
+  };
+  mask.querySelector("#chainSetEnabled").addEventListener("change", syncFields);
+  syncFields();
+  mask.querySelector("#chainSetCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#chainSetSave").onclick = async () => {
+    try {
+      const enabled = mask.querySelector("#chainSetEnabled").checked;
+      await saveSettings({
+        ...s,
+        export_chain_html: enabled,
+        chain_export_human_lines: clamp(mask.querySelector("#chainSetHumanLines").value, 3),
+        chain_export_ai_lines: clamp(mask.querySelector("#chainSetAiLines").value, 5),
+      });
+      // 设置面板可能是在对话页里打开的：不强制重新渲染整个会话，直接把当前页的
+      // 按钮显隐同步过来，避免「关了开关按钮还在 / 开了开关要重进会话才出现」。
+      $$("#chainExportBtn, #refChainExportBtn").forEach((el) => {
+        el.style.display = enabled ? "" : "none";
+      });
       mask.remove();
       toast(t("设置已保存"));
     } catch (e) { toast(e.message, true); }
@@ -12036,6 +12371,8 @@ async function renderChatView() {
   let refEditor = null;
   let refStream = null;
   let refColumnReady = false;
+  // 主列常驻流（创建于历史加载前），供「导出消息链」按钮判断当前是否正在流式输出。
+  let mainStreamRef = null;
   const viewToken = ++chatViewSeq;
   // 本视图可能被直接重渲染（如切换子会话），旧视图的宽度调整控制器在此之前清理。
   if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
@@ -12171,6 +12508,7 @@ async function renderChatView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
+      <button class="btn small" id="chainExportBtn" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
       <button class="btn small" id="msgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
       <select id="subgraphSel" class="btn small" style="max-width:220px;${mainHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
       </div>
@@ -12310,6 +12648,11 @@ async function renderChatView() {
     });
     const msgDirHeadEl = document.getElementById("msgDirBtn");
     if (msgDirHeadEl) mainHeadRight.appendChild(msgDirHeadEl);
+    // 「导出消息链」按钮在窄列里也放在「消息目录」左边（消息目录必须留在最后，
+    // 抽屉的右缘以它的右缘为锚点）。
+    const chainHeadEl = document.getElementById("chainExportBtn");
+    if (chainHeadEl && msgDirHeadEl) mainHeadRight.insertBefore(chainHeadEl, msgDirHeadEl);
+    else if (chainHeadEl) mainHeadRight.appendChild(chainHeadEl);
     mainHead.appendChild(mainHeadLeft);
     mainHead.appendChild(mainHeadRight);
     splitEl.appendChild(mainHead);
@@ -12329,6 +12672,7 @@ async function renderChatView() {
         <span class="status-indicator" id="refStatusInd"></span>
         <select id="refSubgraphSel" class="btn small" style="max-width:220px;${refHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
         ${!sameStoreNs ? `<button class="btn small" id="refMemoryStoreBtn" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>` : ""}
+        <button class="btn small" id="refChainExportBtn" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
         <button class="btn small" id="refMsgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
       </div>`;
     refHead.addEventListener("mouseover", () => { chatHoverSide = "ref"; });
@@ -12499,6 +12843,48 @@ async function renderChatView() {
     }
     const editBtn = $("#editModeBtn");
     if (editBtn) editBtn.style.display = (settings.edit_mode_enabled !== false) ? "" : "none";
+  }
+  // 「将消息链导出为连续HTML文件」：开关默认开启（settings 取不到时也按开启处理）。
+  // 单会话时留在合并顶栏；分屏时两列分裂栏各一个，点击分别导出本列会话的消息链。
+  {
+    const chainEnabled = !(settings && settings.export_chain_html === false);
+    const loadChainFor = async (agentId, threadId, subAgent) => {
+      const q = subAgent ? `?sub_agent=${encodeURIComponent(subAgent)}` : "";
+      const r = await api(`/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/message-chain${q}`);
+      return (r && r.blocks) || [];
+    };
+    const exportChainFor = async (agentId, threadId, blocks, title) => {
+      const r = await api(`/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/export-chain-html`, {
+        method: "POST",
+        body: JSON.stringify({ title, blocks }),
+      });
+      return r.path;
+    };
+    const chainBtn = $("#chainExportBtn");
+    if (chainBtn) {
+      chainBtn.style.display = chainEnabled ? "" : "none";
+      chainBtn.onclick = () => openChainExportPicker({
+        title: threadDisplayName(S.agentId, S.threadId),
+        busy: () => !!(mainStreamRef && mainStreamRef.isBusy()),
+        loadBlocks: () => {
+          const el = $("#subgraphSel");
+          return loadChainFor(S.agentId, S.threadId, el ? el.value : "");
+        },
+        exportPayload: (blocks, title) => exportChainFor(S.agentId, S.threadId, blocks, title),
+      });
+    }
+    const refChainBtn = $("#refChainExportBtn");
+    if (refChainBtn) {
+      refChainBtn.style.display = chainEnabled ? "" : "none";
+      const refAgentId = attachEntry.agentId;
+      const refThreadId = attachEntry.threadId;
+      refChainBtn.onclick = () => openChainExportPicker({
+        title: threadDisplayName(refAgentId, refThreadId),
+        busy: () => !!(refStream && refStream.isBusy()),
+        loadBlocks: () => loadChainFor(refAgentId, refThreadId, refSubgraphSel ? refSubgraphSel.value : ""),
+        exportPayload: (blocks, title) => exportChainFor(refAgentId, refThreadId, blocks, title),
+      });
+    }
   }
 
   // 需求4：进入/切换会话即后台预热该 agent 的运行时（加载 embedding、建图），
@@ -13102,6 +13488,7 @@ async function renderChatView() {
   const historyEl = $("#historyMd");
   // 本会话的持久流：切出视图时不销毁，回来时复用同一份 DOM / 缓冲。
   const stream = getSessionStream(S.agentId, S.agentName, S.threadId);
+  mainStreamRef = stream;
   activeSessionStream = stream;
   activeChatStreams.push(stream);
   const scrollToLastUserMsg = () => {
@@ -13940,6 +14327,7 @@ async function renderSnapshotView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
+      <button class="btn small" id="chainExportBtn" style="${(settingsCache && settingsCache.export_chain_html === false) ? "display:none;" : ""}" title="${t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
       <button class="btn small" id="msgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
       <select id="subgraphSel" class="btn small" style="max-width:220px;"><option value="">${t("主会话")}</option></select>
       </div>
@@ -13972,6 +14360,33 @@ async function renderSnapshotView() {
   };
   setHistoryHtml(historyEl, snap.main || "");
   injectExportButtons(historyEl);
+
+  // 「将消息链导出为连续HTML文件」：v2/v3 快照直接用保存的原始消息；
+  // v1 旧快照没有原始消息，退回当前通道的历史 DOM（AI 原文取 data-md-b64，
+  // 与现有的「导出 md 文件」按钮完全同一个数据源）。
+  const snapshotChainBtn = $("#chainExportBtn");
+  if (snapshotChainBtn) {
+    snapshotChainBtn.onclick = () => openChainExportPicker({
+      title: (snap && (snap.name || snap.thread_id)) || "",
+      loadBlocks: async () => {
+        const sub = sel.value;
+        try {
+          const q = sub ? `?subagent_name=${encodeURIComponent(sub)}` : "";
+          const r = await api(`/api/agents/${encodeURIComponent(S.agentId)}/snapshots/${encodeURIComponent(S.snapshotId)}/message-chain${q}`);
+          if (r && !r.legacy) return r.blocks || [];
+        } catch (e) { /* 旧快照没有原始消息 → 退回 DOM */ }
+        return chainBlocksFromSnapshotDom(historyEl);
+      },
+      emptyMessage: t("没有可导出的消息（该快照可能生成于旧版本，未保存 AI 正文原文）"),
+      exportPayload: async (blocks, title) => {
+        const r = await api(`/api/agents/${encodeURIComponent(S.agentId)}/snapshots/${encodeURIComponent(S.snapshotId)}/export-chain-html`, {
+          method: "POST",
+          body: JSON.stringify({ title, blocks }),
+        });
+        return r.path;
+      },
+    });
+  }
 
   /* ── 快照内编辑模式：UI/交互与会话页共用 createHistoryEditor，
         只把「取数 / 写回 / 重拉」换成快照 JSON 的三件事：
