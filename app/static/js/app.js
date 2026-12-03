@@ -3517,6 +3517,10 @@ function pairScan(text, opts) {
   // 定界符，避免它们把代码里的括号嵌套深度带偏。输入栏始终开启（用户会写 LaTeX）。
   const dollars = !(opts && opts.dollars === false);
   const tex = !(opts && opts.tex === false);
+  // 渲染消息时，行内 <code> 的字符区间通过 formulaMask 标出来：这些位置上的 `$` / `\(`
+  // 是字面量，不参与公式定界符识别（括号仍正常配对，不会切断外层括号）。
+  const formulaMask = (opts && opts.formulaMask) || null;
+  const formulaBlocked = (pos) => !!(formulaMask && formulaMask[pos]);
   const pairs = [];
   const stack = [];
   let topSeq = 0;
@@ -3571,7 +3575,7 @@ function pairScan(text, opts) {
     const ch = src[i];
     // 反斜杠序列：\( \) \[ \] 是公式定界符；\{ \} 等转义符号不参与配对；\command 跳过命令名
     if (ch === "\\") {
-      if (!tex) { i++; continue; }
+      if (!tex || formulaBlocked(i)) { i++; continue; }
       const nx = src[i + 1];
       if (nx === "\\") { i += 2; continue; }
       if (nx === "(") { openFrame("texround", i, 2); i += 2; continue; }
@@ -3592,7 +3596,7 @@ function pairScan(text, opts) {
       if (close !== -1) { immediate("comment", i, 4, close, 3); i = close + 3; continue; }
     }
     // $ / $$ 公式定界符
-    if (ch === "$" && dollars) {
+    if (ch === "$" && dollars && !formulaBlocked(i)) {
       const isDouble = src[i + 1] === "$";
       const type = isDouble ? "ddollar" : "dollar";
       const len = isDouble ? 2 : 1;
@@ -3757,7 +3761,7 @@ function pairColorizeDom(root, scope) {
     let group;
     if (katexEl) {
       if (katexEl !== lastKatex) {
-        katexGroup = { text: "", segs: [], dollars: true, tex: true };
+        katexGroup = { text: "", segs: [], codeRanges: [], dollars: true, tex: true };
         groups.push(katexGroup);
         lastKatex = katexEl;
       }
@@ -3768,7 +3772,7 @@ function pairColorizeDom(root, scope) {
       const blockEl = pairBlockElement(node, root);
       if (blockEl !== lastBlock) {
         const isCode = blockEl.tagName === "PRE" || blockEl.tagName === "CODE";
-        const created = { text: "", segs: [], dollars: !isCode, tex: !isCode };
+        const created = { text: "", segs: [], codeRanges: [], dollars: !isCode, tex: !isCode };
         groups.push(created);
         blockGroups.set(blockEl, created);
         lastBlock = blockEl;
@@ -3779,10 +3783,22 @@ function pairColorizeDom(root, scope) {
     const start = group.text.length;
     group.text += value;
     group.segs.push({ node, start, end: start + value.length });
+    // 行内 <code>（不是整段 <pre> 代码块）里的 $ / \( 是字面量：只屏蔽「公式定界符」
+    // 识别，括号仍照常配对——所以 "见 `code` 的结论)" 这类外层括号不会被切断。
+    if (!katexEl && parent.closest("code") && !parent.closest("pre")) {
+      group.codeRanges.push([start, start + value.length]);
+    }
   }
   for (const group of groups) {
     if (group.text.length > PAIR_DOM_TEXT_LIMIT) continue;
-    const pairs = pairScan(group.text, { fullwidth, dollars: group.dollars, tex: group.tex });
+    let formulaMask = null;
+    if (group.codeRanges && group.codeRanges.length) {
+      formulaMask = new Uint8Array(group.text.length);
+      for (const [from, to] of group.codeRanges) formulaMask.fill(1, from, to);
+    }
+    const pairs = pairScan(group.text, {
+      fullwidth, dollars: group.dollars, tex: group.tex, formulaMask,
+    });
     if (!pairs.length) continue;
     const byNode = new Map();
     for (const pair of pairs) {
