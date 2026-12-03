@@ -3377,6 +3377,31 @@ const PAIR_HTML_SIZE_LIMIT = 800000;  // renderMd 产出的 HTML 上限（防御
 const PAIR_MIRROR_TEXT_LIMIT = 200000; // 输入框 mirror 上限；超过后退化为纯文本镜像
 const PAIR_ASCII_OPEN = { "(": "round", "[": "square", "{": "curly" };
 const PAIR_ASCII_CLOSE = { ")": "round", "]": "square", "}": "curly" };
+// LaTeX 定界符尺寸命令：\left...\right 与 \bigl...\bigr 系列。这些命令连同紧跟的
+// 定界符（( [ \{ | \| . 等）作为一个配对符号整体着色；命令后必须不是字母，
+// 否则 \leftarrow / \rightarrow 这类命令会被误判。
+const PAIR_TEX_LEFT_CMDS = ["\\biggl", "\\Biggl", "\\bigl", "\\Bigl", "\\left"];
+const PAIR_TEX_RIGHT_CMDS = ["\\biggr", "\\Biggr", "\\bigr", "\\Bigr", "\\right"];
+const PAIR_TEX_DELIM_CHARS = "([{|<)]}>";
+function pairTexSizeCmdAt(src, i) {
+  const matches = (cmd) => {
+    if (!src.startsWith(cmd, i)) return false;
+    const after = i + cmd.length;
+    return !(after < src.length && /[A-Za-z]/.test(src[after]));
+  };
+  for (const cmd of PAIR_TEX_LEFT_CMDS) if (matches(cmd)) return { open: true, len: cmd.length };
+  for (const cmd of PAIR_TEX_RIGHT_CMDS) if (matches(cmd)) return { open: false, len: cmd.length };
+  return null;
+}
+function pairTexDelimiterLen(src, i) {
+  if (i >= src.length) return 0;
+  const ch = src[i];
+  if (ch === "\\") {
+    const nx = src[i + 1];
+    return (nx === "{" || nx === "}" || nx === "|" || nx === ".") ? 2 : 0;
+  }
+  return PAIR_TEX_DELIM_CHARS.includes(ch) ? 1 : 0;
+}
 const PAIR_FULLWIDTH_OPEN = { "（": "）", "【": "】", "《": "》", "〈": "〉", "「": "」", "『": "』", "〔": "〕" };
 const PAIR_FULLWIDTH_CLOSE = {};
 for (const _pairOpenCh of Object.keys(PAIR_FULLWIDTH_OPEN)) {
@@ -3573,7 +3598,9 @@ function pairScan(text, opts) {
   let i = 0;
   while (i < n) {
     const ch = src[i];
-    // 反斜杠序列：\( \) \[ \] 是公式定界符；\{ \} 等转义符号不参与配对；\command 跳过命令名
+    // 反斜杠序列：\( \) \[ \] 是公式定界符；\{ \} 也成对（两个字符一起着色）；
+    // \left \right / \bigl \bigr 等命令连同紧随的定界符算一个配对符号；
+    // 其余 \command 跳过命令名（不参与配对）。
     if (ch === "\\") {
       if (!tex || formulaBlocked(i)) { i++; continue; }
       const nx = src[i + 1];
@@ -3582,6 +3609,16 @@ function pairScan(text, opts) {
       if (nx === "[") { openFrame("texsquare", i, 2); i += 2; continue; }
       if (nx === ")") { closeFrame("texround", i, 2); i += 2; continue; }
       if (nx === "]") { closeFrame("texsquare", i, 2); i += 2; continue; }
+      if (nx === "{") { openFrame("texcurly", i, 2); i += 2; continue; }
+      if (nx === "}") { closeFrame("texcurly", i, 2); i += 2; continue; }
+      const sizeCmd = pairTexSizeCmdAt(src, i);
+      if (sizeCmd) {
+        const total = sizeCmd.len + pairTexDelimiterLen(src, i + sizeCmd.len);
+        if (sizeCmd.open) openFrame("texdelim", i, total);
+        else closeFrame("texdelim", i, total);
+        i += total;
+        continue;
+      }
       i += 2;
       continue;
     }
@@ -3808,6 +3845,33 @@ function pairColorizeDom(root, scope) {
     }
     for (const [textNode, ranges] of byNode) pairWrapNodeRanges(textNode, ranges, scope);
   }
+}
+
+/* 复用「历史 HTML 快照」时（切视图回来 / 外层重新挂载）用：先剥掉上次着色的
+   .pair-sym span（还原纯文本），再按当前设置重新着色。这样设置变更后不会残留旧颜色，
+   也不会因为快照是旧版本而整段没有颜色。 */
+function pairStripDom(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  const spans = root.querySelectorAll(".pair-sym");
+  if (!spans.length) return;
+  const parents = new Set();
+  spans.forEach(span => {
+    const parent = span.parentNode;
+    if (!parent) return;
+    while (span.firstChild) parent.insertBefore(span.firstChild, span);
+    parent.removeChild(span);
+    parents.add(parent);
+  });
+  // 合并被拆开来的相邻文本节点，避免碎片影响后续扫描。
+  parents.forEach(parent => { try { parent.normalize(); } catch (e) { /* ignore */ } });
+}
+
+function pairRepairDom(root, scope) {
+  if (!root) return;
+  pairStripDom(root);
+  if (scope === "render" && !pairRenderEnabled()) return;
+  if (!buildPairPalette(scope).length) return;
+  pairColorizeDom(root, scope);
 }
 
 function pairRenderEnabled() {
@@ -6265,10 +6329,6 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("聊天界面")}</div>
       <div class="switch-row">
-        <span class="sw-label">🌈 ${t("显示配对符号多彩化")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。")}</span></i></span>
-        <label class="toggle"><input type="checkbox" id="adv_pair_colors" ${s.render_pair_symbol_colors !== false ? "checked" : ""}><span class="track"></span></label>
-      </div>
-      <div class="switch-row">
         <span class="sw-label">🅱️ ${t("渲染用户消息中的加粗记号")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_user_msg_bold" ${s.render_user_message_bold !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -6367,7 +6427,6 @@ async function openAdvancedSettings() {
         search_memory_threshold: clamp01(mask.querySelector("#adv_search_threshold").value, 0.5),
         attach_memory_threshold: clamp01(mask.querySelector("#adv_attach_threshold").value, 0.7),
         render_user_message_bold: mask.querySelector("#adv_user_msg_bold").checked,
-        render_pair_symbol_colors: mask.querySelector("#adv_pair_colors").checked,
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
         msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
         msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
@@ -6796,7 +6855,9 @@ function pairColorRowHtml(color, index) {
   </div>`;
 }
 
-function openPairColorSettings() {
+async function openPairColorSettings() {
+  let settings;
+  try { settings = await getSettings(); } catch (e) { toast(e.message, true); return; }
   const pools = { render: pairPool("render"), input: pairPool("input") };
   const fullwidths = { render: pairFullwidth("render"), input: pairFullwidth("input") };
   const mask = document.createElement("div");
@@ -6819,6 +6880,10 @@ function openPairColorSettings() {
       <h3>🎨 ${t("配对符号颜色设置")}</h3>
       <div class="muted" style="margin-bottom:6px;line-height:1.65;">${t("为输入栏、编辑视窗与消息渲染中的配对符号（括号、公式定界符等）着色。同一父括号下的同级括号同色；父与子、同一条嵌套链上的任意两层自动取对比色。")}</div>
       <div class="muted" style="margin-bottom:8px;line-height:1.65;">${t("所有自定义颜色地位平等，按内容位置循环使用；数量不足时自动补充程序内置色板，保证嵌套层级对比鲜明。")}</div>
+      <div class="switch-row pair-color-global-row" style="margin:2px 0 12px;">
+        <span class="sw-label">🌈 ${t("显示配对符号多彩化")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式输出、历史浏览、快照与编辑模式里的配对符号（()[]{}、<>、/* */、LaTeX 定界符等）会按嵌套层级着色；关闭后消息渲染恢复纯色，输入栏与编辑弹窗仍保持彩色。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="pairColorGlobal" ${settings.render_pair_symbol_colors !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
       ${section("render", t("消息渲染颜色池"), "🖥")}
       ${section("input", t("输入栏编辑颜色池"), "⌨")}
       <div class="modal-actions">
@@ -6890,13 +6955,19 @@ function openPairColorSettings() {
     }
   });
   mask.querySelector("#pairColorCancel").onclick = () => { mask.remove(); openSettings(); };
-  mask.querySelector("#pairColorSave").onclick = () => {
+  mask.querySelector("#pairColorSave").onclick = async () => {
     for (const scope of ["render", "input"]) {
       if (pools[scope].length) localStorage.setItem(PAIR_POOL_KEY[scope], JSON.stringify(pools[scope]));
       else localStorage.removeItem(PAIR_POOL_KEY[scope]);
       localStorage.setItem(PAIR_FULLWIDTH_KEY[scope], fullwidths[scope] ? "1" : "0");
     }
     applyPairPaletteVars();
+    const globalOn = !!(mask.querySelector("#pairColorGlobal") || {}).checked;
+    try {
+      await saveSettings({ ...settings, render_pair_symbol_colors: globalOn });
+    } catch (e) { toast(e.message, true); return; }
+    // 页面上已渲染的消息按新设置重着色（正常从主界面进入时没有聊天 DOM，这里兜底）。
+    $$(".md-body.markdown-body").forEach(el => pairRepairDom(el, "render"));
     syncMsgHighlight();
     mask.remove();
     toast(t("设置已保存"));
@@ -12860,6 +12931,8 @@ async function renderChatView() {
       // 避免把当前这一轮的流式内容再从 /history 渲染一遍。
       historyEl.innerHTML = stream.baseHtml;
       injectExportButtons(historyEl);
+      // 快照可能是「配对符号开关 / 颜色池」变更前留下的：按当前设置重新着色，避免整段无颜色。
+      pairRepairDom(historyEl, "render");
       if (stream.replyEl) historyEl.appendChild(stream.replyEl);
       stream.renderStream();
     } else {
@@ -13020,6 +13093,7 @@ async function renderChatView() {
         if (refStream.baseHtml != null) {
           refHistoryEl.innerHTML = refStream.baseHtml;
           injectExportButtons(refHistoryEl);
+          pairRepairDom(refHistoryEl, "render");
           if (refStream.replyEl) refHistoryEl.appendChild(refStream.replyEl);
           refStream.renderStream();
         } else {
@@ -14083,6 +14157,7 @@ class SessionStream {
       if (this.baseHtml != null) {
         view.historyEl.innerHTML = this.baseHtml;
         injectExportButtons(view.historyEl);
+        pairRepairDom(view.historyEl, "render");
       } else if (this.historyMarkdown) {
         view.historyEl.innerHTML = renderMd(this.historyMarkdown);
         injectExportButtons(view.historyEl);
