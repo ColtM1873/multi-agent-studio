@@ -3357,7 +3357,7 @@ function guardRawTextTags(s) {
   return String(s == null ? "" : s).replace(RAW_TEXT_TAG_RE, "&lt;");
 }
 /* ================= 配对符号着色（输入栏 / 编辑弹窗 / 渲染消息共用） =================
-   需求：()[]{}<>、/* *\/、LaTeX 的 $ $$ \( \) \[ \] 按嵌套层级多色显示；同一父括号下的
+   需求：()[]{}<>、/* *\/、LaTeX 的 $ $$ \( \) \[ \] \| \Vert | 按嵌套层级多色显示；同一父括号下的
    同级同色、父与子（以及同一条嵌套链上的任意两层）颜色不同；用户可在设置里自定义
    颜色池（默认用程序内置色板，对用户不可见）。
    实现要点：
@@ -3408,6 +3408,27 @@ function pairTexDelimiterLen(src, i) {
   }
   return PAIR_TEX_DELIM_CHARS.includes(ch) ? 1 : 0;
 }
+/* 范数 / 双竖线定界符：\| \Vert \lVert \rVert 是同一个可见符号（KaTeX 一律渲染成
+   U+2225 ∥，并非 U+2223 ∣，后者是单竖线 |x| 的形态）。它们没有「固定的开/闭写法」，
+   开闭由当前栈顶判定（与 $ 同一套规则）；整条命令（\lVert 是 6 个字符）作为一个
+   配对符号整体着色，和 \{ 的「整对一起上色」保持一致。 */
+const PAIR_TEX_NORM_CMDS = ["\\lVert", "\\rVert", "\\Vert"];
+const PAIR_NORM_VISIBLE = "\u2225";
+/* 单竖线（绝对值 / 取模 |x|）的可见形态：KaTeX 把 |、\left|、\lvert、\vert、\mid
+   一律渲染成 U+2223 ∣（实测确认，\left| 也不是 ASCII 的 |），所以渲染侧只认这个字符。 */
+const PAIR_BAR_VISIBLE = "\u2223";
+function pairTexNormCmdLen(src, i) {
+  if (src[i] !== "\\") return 0;
+  if (src[i + 1] === "|") return 2; // \|
+  for (const cmd of PAIR_TEX_NORM_CMDS) {
+    if (!src.startsWith(cmd, i)) continue;
+    // 命令后必须不是字母，否则 \Vertx / \lVertex 这类会被误判（同 \leftarrow 的防呆）。
+    const after = i + cmd.length;
+    if (after < src.length && /[A-Za-z]/.test(src[after])) continue;
+    return cmd.length;
+  }
+  return 0;
+}
 const PAIR_FULLWIDTH_OPEN = { "（": "）", "【": "】", "《": "》", "〈": "〉", "「": "」", "『": "』", "〔": "〕" };
 const PAIR_FULLWIDTH_CLOSE = {};
 for (const _pairOpenCh of Object.keys(PAIR_FULLWIDTH_OPEN)) {
@@ -3420,7 +3441,7 @@ const PAIR_BLOCK_TAGS = new Set([
   "FOOTER", "NAV", "MAIN",
 ]);
 const PAIR_DOM_SKIP_SELECTOR = ".katex-mathml, annotation, script, style, template, textarea, title, svg";
-const PAIR_HINT_RE = /[()\[\]{}<>$\\\/（）【】《》〈〉「」『』〔〕]/;
+const PAIR_HINT_RE = /[()\[\]{}<>$\\\/（）【】《》〈〉「」『』〔〕|\u2223\u2225]/;
 
 function normalizePairColor(value, fallback) {
   let text = String(value == null ? "" : value).trim();
@@ -3556,6 +3577,15 @@ function pairScan(text, opts) {
   // 定界符，避免它们把代码里的括号嵌套深度带偏。输入栏始终开启（用户会写 LaTeX）。
   const dollars = !(opts && opts.dollars === false);
   const tex = !(opts && opts.tex === false);
+  // 单竖线（| 绝对值 / 取模）是冲突面最大的一类符号，必须按上下文收窄：
+  //   · bars:"math"   —— 输入栏 / 编辑弹窗：只有栈里已存在公式定界符帧（$ $$ \( \[）时才认。
+  //     纯文本里的 |（markdown 表格、shell 管道、逻辑或…）一律不参与，避免误配。
+  //   · bars:"always" —— 渲染侧 KaTeX 组：公式已经被渲染成 ∣(U+2223)，此时组内每个 ∣
+  //     都确定来自公式，可以放心配对。普通段落 / 表格 / 代码块都传 false。
+  const barsMode = (opts && opts.bars) || "";
+  const barsAlways = barsMode === "always";
+  const barsMath = barsMode === "math";
+  const barsEnabled = barsAlways || barsMath;
   // 渲染消息时，行内 <code> 的字符区间通过 formulaMask 标出来：这些位置上的 `$` / `\(`
   // 是字面量，不参与公式定界符识别（括号仍正常配对，不会切断外层括号）。
   const formulaMask = (opts && opts.formulaMask) || null;
@@ -3608,6 +3638,15 @@ function pairScan(text, opts) {
     if (/[\\^_{}=]/.test(inner)) return true;
     return !/^\s/.test(inner) && !/\s$/.test(inner);
   };
+  // 「此刻是否在公式里」：栈里存在公式定界符帧（$ $$ \( \[）即为真。
+  // 单竖线只在公式内启用，这是它和括号最大的区别——普通文本里的 | 太多、语义太杂。
+  const inMathContext = () => {
+    for (let k = stack.length - 1; k >= 0; k--) {
+      const type = stack[k].type;
+      if (type === "dollar" || type === "ddollar" || type === "texround" || type === "texsquare") return true;
+    }
+    return false;
+  };
 
   let i = 0;
   while (i < n) {
@@ -3625,6 +3664,16 @@ function pairScan(text, opts) {
       if (nx === "]") { closeFrame("texsquare", i, 2); i += 2; continue; }
       if (nx === "{") { openFrame("texcurly", i, 2); i += 2; continue; }
       if (nx === "}") { closeFrame("texcurly", i, 2); i += 2; continue; }
+      // 范数 / 双竖线：\| 、\Vert 、\lVert 、\rVert。它们没有固定开闭写法，
+      // 按栈顶判定（栈顶是同类型就闭合，否则开启），与 $ 的规则一致。
+      const normLen = pairTexNormCmdLen(src, i);
+      if (normLen) {
+        const topNorm = stack[stack.length - 1];
+        if (topNorm && topNorm.type === "texnorm") closeFrame("texnorm", i, normLen);
+        else openFrame("texnorm", i, normLen);
+        i += normLen;
+        continue;
+      }
       const sizeCmd = pairTexSizeCmdAt(src, i);
       if (sizeCmd) {
         const total = sizeCmd.len + pairTexDelimiterLen(src, i + sizeCmd.len);
@@ -3677,6 +3726,36 @@ function pairScan(text, opts) {
       const top = stack[stack.length - 1];
       if (top && top.type === "angle") { closeFrame("angle", i, 1); i++; continue; }
     }
+    // 双竖线 ∥（U+2225）：KaTeX 把 \| / \Vert / \lVert / \rVert 都渲染成这个字符，
+    // 所以渲染侧消息里能看到的只有它——不认它，公式里的范数就永远没有配对色。
+    // 与 $ 一样按「栈顶同类型即闭合」判定开闭，单个落单的 ∥ 不产出 pair。
+    if (ch === PAIR_NORM_VISIBLE) {
+      const top = stack[stack.length - 1];
+      if (top && top.type === "texnorm") closeFrame("texnorm", i, 1);
+      else openFrame("texnorm", i, 1);
+      i += 1;
+      continue;
+    }
+    // 单竖线：绝对值 / 取模（|x|、|\alpha|）。输入侧是 ASCII 的 |，渲染侧（KaTeX 之后）
+    // 只剩 ∣(U+2223)。两条硬约束防止误配：
+    //   ① 只在明确上下文启用（bars:"math" 要求栈里有公式帧；bars:"always" 只给 KaTeX 组）；
+    //   ② 相邻两个竖线（|| 逻辑或、||x|| 的非标准写法）不产出「空配对」：
+    //      作废前一个开符号，当前这个重新当开符号，这样 |x||y| 仍能各自成对。
+    if (barsEnabled && (ch === "|" || ch === PAIR_BAR_VISIBLE) && (barsAlways || inMathContext())) {
+      const topBar = stack[stack.length - 1];
+      if (topBar && topBar.type === "bar") {
+        if (i === topBar.pos + topBar.len) {
+          stack.pop(); // 相邻：前一个作废，下面重新开
+        } else {
+          closeFrame("bar", i, 1);
+          i += 1;
+          continue;
+        }
+      }
+      openFrame("bar", i, 1);
+      i += 1;
+      continue;
+    }
     if (PAIR_ASCII_OPEN[ch]) { openFrame(PAIR_ASCII_OPEN[ch], i, 1); i++; continue; }
     if (PAIR_ASCII_CLOSE[ch]) { closeFrame(PAIR_ASCII_CLOSE[ch], i, 1); i++; continue; }
     if (fullwidth) {
@@ -3701,7 +3780,7 @@ function renderPairHtml(text, scope) {
   const palette = buildPairPalette(scope);
   if (!palette.length) return esc(src);
   if (src.length > PAIR_MIRROR_TEXT_LIMIT) return esc(src);
-  const pairs = pairScan(src, { fullwidth: pairFullwidth(scope) });
+  const pairs = pairScan(src, { fullwidth: pairFullwidth(scope), bars: "math" });
   if (!pairs.length) return esc(src);
   const colors = new Int16Array(src.length).fill(-1);
   for (const pair of pairs) {
@@ -3812,7 +3891,7 @@ function pairColorizeDom(root, scope) {
     let group;
     if (katexEl) {
       if (katexEl !== lastKatex) {
-        katexGroup = { text: "", segs: [], codeRanges: [], dollars: true, tex: true };
+        katexGroup = { text: "", segs: [], codeRanges: [], dollars: true, tex: true, bars: "always" };
         groups.push(katexGroup);
         lastKatex = katexEl;
       }
@@ -3823,7 +3902,7 @@ function pairColorizeDom(root, scope) {
       const blockEl = pairBlockElement(node, root);
       if (blockEl !== lastBlock) {
         const isCode = blockEl.tagName === "PRE" || blockEl.tagName === "CODE";
-        const created = { text: "", segs: [], codeRanges: [], dollars: !isCode, tex: !isCode };
+        const created = { text: "", segs: [], codeRanges: [], dollars: !isCode, tex: !isCode, bars: false };
         groups.push(created);
         blockGroups.set(blockEl, created);
         lastBlock = blockEl;
@@ -3847,7 +3926,7 @@ function pairColorizeDom(root, scope) {
       for (const [from, to] of group.codeRanges) formulaMask.fill(1, from, to);
     }
     const pairs = pairScan(group.text, {
-      fullwidth, dollars: group.dollars, tex: group.tex, formulaMask,
+      fullwidth, dollars: group.dollars, tex: group.tex, formulaMask, bars: group.bars,
     });
     if (!pairs.length) continue;
     const byNode = new Map();
