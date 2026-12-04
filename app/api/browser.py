@@ -2,6 +2,9 @@
 
 每个 ``agent_id + thread_id`` 对应一个独立 Chromium profile / CDP 端口 / 暂停标志。
 不传这两个参数时保持旧的单实例兼容路径（供未升级的调用方 / 单会话回归）。
+
+BID114 起增加接管权转移：``/relinquish`` 放弃当前会话对存活浏览器的接管权
+（浏览器进程不关闭），``/takeover`` 自动接管优先级最高的弃养浏览器。
 """
 
 from __future__ import annotations
@@ -26,7 +29,11 @@ from app.runtime.browser_tools_api import (
     browser_status,
     warmup_browser,
 )
-from app.runtime.browser_sessions import current_browser_controller, use_browser_session
+from app.runtime.browser_sessions import (
+    _config_has_browser_takeover,
+    current_browser_controller,
+    use_browser_session,
+)
 from app.runtime.floating_stop import FloatingStop
 
 router = APIRouter(prefix="/api/browser", tags=["browser"])
@@ -40,6 +47,13 @@ class AgentBody(BaseModel):
 
 class PauseBody(BaseModel):
     paused: bool
+    agent_id: str | None = None
+    thread_id: str | None = None
+
+
+class OwnershipBody(BaseModel):
+    """BID114：浏览器接管权转移只针对一个会话。"""
+
     agent_id: str | None = None
     thread_id: str | None = None
 
@@ -99,11 +113,24 @@ def get_status(agent_id: str | None = None, thread_id: str | None = None):
             "connected": state["connected"],
             "port": state["port"],
             "paused": state["paused"],
+            # BID114：没有归属浏览器时，前端据此显示「接管已有浏览器」。
+            "has_abandoned": browser_session_manager.has_abandoned_browser(),
             "agent_id": agent_id,
             "thread_id": thread_id,
         }
     connected, port = browser_status()
-    return {"connected": connected, "port": port, "paused": is_paused()}
+    try:
+        from app.deps import browser_session_manager
+
+        has_abandoned = browser_session_manager.has_abandoned_browser()
+    except Exception:  # noqa: BLE001
+        has_abandoned = False
+    return {
+        "connected": connected,
+        "port": port,
+        "paused": is_paused(),
+        "has_abandoned": has_abandoned,
+    }
 
 
 @router.post("/open")
@@ -137,6 +164,53 @@ def open_browser(body: AgentBody | None = None):
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "port": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@router.post("/relinquish")
+def relinquish_browser(body: OwnershipBody):
+    """BID114：放弃当前会话对存活浏览器的接管权（不关闭浏览器进程）。"""
+    if not body.agent_id or not body.thread_id:
+        return {"ok": False, "error": "缺少会话参数"}
+    from app.deps import browser_session_manager, config_store
+
+    try:
+        cfg = config_store.load(body.agent_id)
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "会话所属配置不存在"}
+    if not _config_has_browser_takeover(cfg):
+        return {"ok": False, "error": "该会话没有开启浏览器接管"}
+    try:
+        return browser_session_manager.relinquish(body.agent_id, body.thread_id)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@router.post("/takeover")
+def takeover_browser(body: OwnershipBody):
+    """BID114：自动接管优先级最高的弃养浏览器（不启动新进程）。"""
+    if not body.agent_id or not body.thread_id:
+        return {"ok": False, "error": "缺少会话参数"}
+    from app.deps import browser_session_manager, config_store
+
+    try:
+        cfg = config_store.load(body.agent_id)
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "会话所属配置不存在"}
+    if not _config_has_browser_takeover(cfg):
+        return {"ok": False, "error": "该会话没有开启浏览器接管"}
+    try:
+        result = browser_session_manager.takeover_abandoned(
+            body.agent_id, body.thread_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if result.get("ok"):
+        # 悬浮球只是附加 UI，失败不能把「已经接管成功」报成失败。
+        try:
+            _show_floating(body.agent_id, body.thread_id)
+        except Exception:  # noqa: BLE001
+            pass
+    return result
 
 
 @router.post("/pause")

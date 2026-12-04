@@ -1,14 +1,21 @@
-"""按会话隔离的浏览器实例（ID91）。
+"""按会话路由、按全局档案池分配浏览器实例（ID91 / BID113）。
 
 每个 ``(agent_id, thread_id)`` 拥有独立的：
 
-* Chromium profile（``.chrome-profiles/<agent>/<thread>-<hash>/``）；
 * ``BrowserLauncher`` / ``BrowserController``；
 * CDP 端口（各自 ``--remote-debugging-port=0``）；
 * 标签页 LRU 表（仍在每个浏览器进程内部，不分桶）；
 * 暂停标志。
 
-contextvar 只用于把一次工具调用路由到正确的 controller / 暂停标志；
+BID113 起 **浏览器档案（profile）不再永久绑在会话上**：档案放在一个全局池里，
+按创建时间作为优先级序列；会话真正要打开浏览器时才从池里租一个「当前没有被
+占用」的档案，浏览器窗口关闭（进程消失）即归还。池里的档案全被占用时才新建，
+新档案追加到序列末尾。
+
+BID114 起支持**不关闭浏览器进程的接管权转移**：会话可以「放弃浏览器接管权」，
+浏览器窗口继续开着并被打成可接管状态；另一个没有浏览器的会话可以「接管已有
+浏览器」，自动领养优先级最高的那个并重连 CDP（页面、登录态、标签页全部保留）。
+contextvar 仍只用于把一次工具调用路由到正确的 controller / 暂停标志；
 **不**参与标签页 LRU 或配额（见 BID086）。
 """
 
@@ -23,8 +30,10 @@ import logging
 import os
 import random
 import re
+import shutil
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +54,23 @@ logger = logging.getLogger(__name__)
 SessionKey = tuple[str, str]
 
 _PROFILES_FILE = "browser_profiles.json"
+# BID113：browser_profiles.json 从「会话 → profile」升级为「全局档案池」。
+_PROFILES_VERSION = 2
+_PROFILE_DIR_ROOT = ".chrome-profiles/pool"
+_PROFILE_GRACE_SECONDS = 30.0
+
+
+# 本函数于BID113引入
+def _profile_id_for_dir(profile_dir: object) -> str:
+    """由 profile 目录生成稳定 id（迁移旧版「会话 → profile」映射时使用）。"""
+    text = str(profile_dir or "").strip().replace("\\", "/").lower()
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+    return f"p-{digest}"
+
+
+# 本函数于BID113引入
+def _new_profile_id() -> str:
+    return f"p-{uuid.uuid4().hex[:12]}"
 
 _current_session_key: contextvars.ContextVar[SessionKey | None] = contextvars.ContextVar(
     "current_browser_session_key", default=None
@@ -59,7 +85,7 @@ def _now() -> str:
 
 
 def _now_us() -> str:
-    """带微秒的时间戳：profile 池按 ``released_at`` 做 FIFO，秒级会分不出先后。"""
+    """带微秒的时间戳：档案池的创建/最近使用时刻需要分得出先后（BID113）。"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
@@ -124,6 +150,11 @@ class BrowserSession:
     agent_name: str
     profile_dir: str
     controller: BrowserController
+    # BID113：本次会话从全局档案池租用的档案 id（空 = 还没打开过浏览器 / 已归还）。
+    # ``profile_at`` 是租用时刻，给「刚租下、浏览器还在启动」留宽限期，避免被别的
+    # 会话当成空闲档案抢走。
+    profile_id: str | None = None
+    profile_at: float = 0.0
     paused: bool = False
     # 当前浏览器正在使用的配色（浏览器关闭后由 probe 清空，释放给后续会话）。
     theme: dict | None = None
@@ -218,36 +249,128 @@ class BrowserSessionManager:
         self._monitor_thread: threading.Thread | None = None
         self._monitor_stop = threading.Event()
         # 程序重启后，内存里的 ``_sessions`` 是空的，但浏览器进程可能还活着。
-        # 启动时后台扫一遍带主题的 profile，把「仍在监听」的浏览器找回来，
-        # 这样会话列表不必先进入会话再染色。条目只用于 UI 查询，不创建 controller。
-        self._live_profiles: dict[SessionKey, dict] = {}
+        # BID113：按「档案」登记存活进程（key = profile_id），用于占位与接管。
+        self._live_profiles: dict[str, dict] = {}
         self._discovery_thread: threading.Thread | None = None
         self._load_profiles()
         self._start_profile_discovery()
 
     # ------------------------------------------------------------------ #
-    # profile 映射
+    # 全局浏览器档案池（BID113）
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _profile_key(agent_id: str, thread_id: str) -> str:
-        return f"{agent_id}\u241f{thread_id}"
-
+    # 优先级序列 = ``seq`` 升序（创建越早优先级越高）；新建档案追加到末尾。
+    # 档案是否「被占用」只看两处：某个仍在内存里的会话正租着它，或
+    # ``_live_profiles`` 里有仍存活的浏览器进程。浏览器窗口关闭后，probe 会
+    # 归还租约，档案自然回到池子里供后续会话复用。
     def _load_profiles(self) -> None:
         try:
-            data = json.loads(self._profiles_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                self._profiles = {
-                    str(k): v for k, v in data.items() if isinstance(v, dict)
-                }
+            raw = json.loads(self._profiles_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
-            self._profiles = {}
+            raw = None
+        if isinstance(raw, dict) and isinstance(raw.get("profiles"), dict):
+            self._profiles = {
+                str(pid): dict(item)
+                for pid, item in raw["profiles"].items()
+                if isinstance(item, dict)
+            }
+            self._normalize_profiles()
+            return
+        if isinstance(raw, dict) and raw:
+            self._migrate_legacy_profiles(raw)
+            return
+        self._profiles = {}
+
+    # 本函数于BID113引入
+    def _normalize_profiles(self) -> None:
+        """补齐 id / seq，并丢掉升级前的 released 标记。"""
+        max_seq = -1
+        missing: list[str] = []
+        for pid, item in self._profiles.items():
+            item.setdefault("id", pid)
+            try:
+                seq = int(item.get("seq"))
+            except (TypeError, ValueError):
+                missing.append(pid)
+                continue
+            if seq < 0:
+                missing.append(pid)
+                continue
+            item["seq"] = seq
+            max_seq = max(max_seq, seq)
+        for pid in missing:
+            max_seq += 1
+            self._profiles[pid]["seq"] = max_seq
+        for item in self._profiles.values():
+            item.pop("released", None)
+            item.pop("released_at", None)
+
+    # 本函数于BID113引入
+    def _migrate_legacy_profiles(self, raw: dict) -> None:
+        """把旧版「会话 → profile」映射导入全局池。
+
+        旧条目的 key 是 ``agent_id\\u241fthread_id``，值里带 ``profile_dir`` /
+        ``created_at`` / ``theme``。这里一条都不丢：按创建时间排序后作为初始优先级，
+        文本相同的目录只保留一条（合并最近使用信息与配色快照）。
+        """
+        legacy: list[tuple[str, int, str, dict]] = []
+        for order, (pkey, item) in enumerate(raw.items()):
+            if not isinstance(item, dict):
+                continue
+            if not str(item.get("profile_dir") or "").strip():
+                continue
+            legacy.append((str(item.get("created_at") or ""), order, str(pkey), item))
+        legacy.sort(key=lambda row: (row[0], row[1]))
+
+        profiles: dict[str, dict] = {}
+        for seq, (_, _, pkey, item) in enumerate(legacy):
+            pid = _profile_id_for_dir(item.get("profile_dir"))
+            existing = profiles.get(pid)
+            if existing is not None:
+                theme = _normalize_theme(item.get("theme"))
+                if theme and not existing.get("theme"):
+                    existing["theme"] = theme
+                continue
+            agent_id = str(item.get("agent_id") or "")
+            thread_id = str(item.get("thread_id") or "")
+            if (not agent_id or not thread_id) and "\u241f" in pkey:
+                agent_id, thread_id = pkey.split("\u241f", 1)
+            profile = {
+                "id": pid,
+                "profile_dir": str(item["profile_dir"]),
+                "created_at": str(item.get("created_at") or _now()),
+                "seq": seq,
+                "last_used_at": str(item.get("reused_at") or item.get("created_at") or ""),
+                "last_agent_id": agent_id,
+                "last_thread_id": thread_id,
+                "last_agent_name": str(item.get("agent_name") or ""),
+            }
+            theme = _normalize_theme(item.get("theme"))
+            if theme:
+                profile["theme"] = theme
+            if item.get("released"):  # BID113：旧版的「已释放」= 原会话已删除
+                profile["owner_released"] = True
+            profiles[pid] = profile
+        self._profiles = profiles
+        # 迁移前留一份原文件，避免用户的登录态映射被悄然改写后无法回溯。
+        backup = self._profiles_path.with_name("browser_profiles.v1.bak.json")
+        try:
+            if self._profiles_path.exists() and not backup.exists():
+                shutil.copy2(self._profiles_path, backup)
+        except OSError:
+            logger.exception("备份旧 browser_profiles.json 失败")
+        self._save_profiles()
+        logger.info("浏览器档案池：已把 %s 条旧 profile 记录迁移到全局池", len(profiles))
 
     def _save_profiles(self) -> None:
         try:
             self._profiles_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._profiles_path.with_name(self._profiles_path.name + ".tmp")
             tmp.write_text(
-                json.dumps(self._profiles, ensure_ascii=False, indent=2),
+                json.dumps(
+                    {"version": _PROFILES_VERSION, "profiles": self._profiles},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
             os.replace(tmp, self._profiles_path)
@@ -277,14 +400,434 @@ class BrowserSessionManager:
         except Exception:  # noqa: BLE001
             return None
 
+    # 本函数于BID113引入
+    def _profile_has_port_file(self, profile_id: str) -> bool:
+        item = self._profiles.get(profile_id)
+        if item is None:
+            return False
+        path = self._profile_path(item.get("profile_dir"))
+        return bool(path is not None and (path / "DevToolsActivePort").is_file())
+
+    # 本函数于BID113引入
+    def _ordered_profile_ids(self) -> list[str]:
+        """优先级序列：创建越早越靠前；seq 相同再按 created_at / id 稳定排序。"""
+        return [
+            pid
+            for pid, _ in sorted(
+                self._profiles.items(),
+                key=lambda pair: (
+                    int(pair[1].get("seq") or 0),
+                    str(pair[1].get("created_at") or ""),
+                    str(pair[0]),
+                ),
+            )
+        ]
+
+    # 本函数于BID113引入
+    def _next_profile_seq(self) -> int:
+        return (
+            max((int(item.get("seq") or 0) for item in self._profiles.values()), default=-1)
+            + 1
+        )
+
+    # 本函数于BID113引入
+    def _create_profile_locked(self) -> str:
+        pid = _new_profile_id()
+        rel = f"{_PROFILE_DIR_ROOT}/{pid}"
+        path = (ROOT / rel).resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        self._profiles[pid] = {
+            "id": pid,
+            "profile_dir": rel,
+            "created_at": _now_us(),
+            "seq": self._next_profile_seq(),
+        }
+        self._save_profiles()
+        logger.info("新建浏览器档案 %s（池内档案全部被占用）", rel)  # BID113
+        return pid
+
+    # 本函数于BID113引入
+    def _profile_dir_of(self, profile_id: str) -> str | None:
+        item = self._profiles.get(profile_id)
+        if item is None:
+            return None
+        path = self._profile_path(item.get("profile_dir"))
+        if path is None:
+            return None
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logger.exception("创建浏览器档案目录失败: %s", path)
+            return None
+        return str(path)
+
+    # 本函数于BID113引入
+    def _profile_port_alive(self, profile_id: str) -> bool:
+        item = self._profiles.get(profile_id)
+        if item is None:
+            return False
+        port = self._port_from_profile_dir(item.get("profile_dir"))
+        if port is None:
+            return False
+        try:
+            return BrowserLauncher._is_port_ready(port)
+        except Exception:  # noqa: BLE001
+            return False
+
+    # 本函数于BID113引入
+    def _mark_live_locked(self, profile_id: str) -> None:
+        item = self._profiles.get(profile_id)
+        if item is None:
+            return
+        port = self._port_from_profile_dir(item.get("profile_dir"))
+        if port is None or not BrowserLauncher._is_port_ready(port):
+            return
+        self._live_profiles[profile_id] = {
+            "agent_id": str(item.get("last_agent_id") or ""),
+            "thread_id": str(item.get("last_thread_id") or ""),
+            "agent_name": str(item.get("last_agent_name") or ""),
+            "port": port,
+            "theme": _normalize_theme(item.get("theme")),
+            "checked_at": time.monotonic(),
+        }
+        self._ensure_monitor()
+
+    # 本函数于BID113引入
+    def _live_port_ready_locked(self, profile_id: str) -> bool:
+        live = self._live_profiles.get(profile_id)
+        if not live:
+            return False
+        port = live.get("port")
+        if not isinstance(port, int):
+            return False
+        try:
+            return BrowserLauncher._is_port_ready(port)
+        except Exception:  # noqa: BLE001
+            return False
+
+    # 本函数于BID113引入
+    def _can_adopt_locked(self, profile_id: str, session: BrowserSession) -> bool:
+        """存活浏览器能不能交给这个会话接管。
+
+        * 上次使用它的就是本会话（程序重启 / 会话重建）→ 可以；
+        * 上次使用它的会话已经被删除（``release`` 打了 ``owner_released``）→ 可以；
+        * 只是「程序重启后原会话还没进内存」→ 不可以，否则别的会话会抢走它的窗口；
+        * 没有记录所有者（极旧数据）→ 可以，避免留下永远没人认领的窗口。
+        """
+        live = self._live_profiles.get(profile_id)
+        item = self._profiles.get(profile_id) or {}
+        agent_id = str((live or {}).get("agent_id") or item.get("last_agent_id") or "")
+        thread_id = str((live or {}).get("thread_id") or item.get("last_thread_id") or "")
+        if (agent_id, thread_id) == session.key:
+            return True
+        if item.get("owner_released"):
+            return True
+        return not agent_id and not thread_id
+
+    # 本函数于BID114引入
+    @staticmethod
+    def _profile_is_abandoned(item: dict | None) -> bool:
+        """该档案背后是否有一个「可被其他会话接管」的存活浏览器。
+
+        * 用户点击「放弃浏览器接管权」→ ``owner_released`` + ``relinquished``；
+        * 删除会话时浏览器还开着 → ``owner_released``（保留 ID102 的自动复用语义，
+          但不会被 ``relinquished`` 的显式放弃逻辑挡住）；
+        * 极旧数据没有所有者信息 → 也视为可接管，避免留下永远没人认领的窗口。
+        """
+        item = item or {}
+        if item.get("owner_released"):
+            return True
+        return not item.get("last_agent_id") and not item.get("last_thread_id")
+
+    # 本函数于BID114引入
+    def _find_abandoned_live_locked(self) -> str | None:
+        """按优先级（档案创建时间）找第一个可接管的弃养浏览器。"""
+        for pid in self._ordered_profile_ids():
+            if pid not in self._live_profiles:
+                continue
+            item = self._profiles.get(pid) or {}
+            if not self._profile_is_abandoned(item):
+                continue
+            if not self._live_port_ready_locked(pid):
+                self._live_profiles.pop(pid, None)
+                continue
+            return pid
+        return None
+
+    # 本函数于BID114引入
+    def has_abandoned_browser(self) -> bool:
+        """是否存在可被接管的弃养浏览器（只读内存，绝不联网）。"""
+        with self._lock:
+            for pid in self._live_profiles:
+                if self._profile_is_abandoned(self._profiles.get(pid)):
+                    return True
+        return False
+
+    # 本函数于BID113引入
+    def _used_profile_ids(
+        self,
+        sessions,
+        exclude: BrowserSession | None = None,
+    ) -> set[str]:
+        """当前仍被占用的档案 id 集合（与颜色占用判定同构）。"""
+        now = time.monotonic()
+        used: set[str] = set()
+        for item in sessions:
+            if item is exclude or not item.profile_id:
+                continue
+            occupied = bool(item._probe_connected)
+            if not occupied:
+                if item._theme_connected:
+                    # 曾经连上过：连续两次探测失败才视为真正关闭。
+                    occupied = item._disconnect_count < 2
+                else:
+                    # 刚租下、浏览器还在启动：30 秒宽限 + 进程仍存活时继续占着。
+                    occupied = (
+                        now - item.profile_at <= _PROFILE_GRACE_SECONDS
+                    ) or self._launch_pending(item)
+            if occupied:
+                used.add(item.profile_id)
+        used.update(self._live_profiles)
+        return used
+
+    # 本函数于BID113引入
+    def _release_lease_locked(self, session: BrowserSession) -> None:
+        session.profile_id = None
+        session.profile_dir = ""
+        session.profile_at = 0.0
+        session.theme = None
+        session.theme_at = 0.0
+        session._theme_connected = False
+        session._probe_connected = False
+        session._probe_port = None
+        session._disconnect_count = 0
+        launcher = getattr(session.controller, "launcher", None)
+        if launcher is not None:
+            launcher.set_profile(None)
+
+    # 本函数于BID114引入
+    def _abandon_session_locked(
+        self, session: BrowserSession, *, user_relinquish: bool = False
+    ) -> bool:
+        """让一个会话放弃它当前租用的浏览器档案（不关闭浏览器进程）。
+
+        ``user_relinquish=True`` 表示用户点了「放弃浏览器接管权」：档案打上
+        ``relinquished``，之后只能通过「接管已有浏览器」显式领养，不会被
+        浏览器工具/程序重启时的自动接管逻辑悄悄拿回去。
+        删除会话（``release``）只打 ``owner_released``，保留原有的自动复用语义。
+
+        返回是否真的留下了一个仍存活的浏览器进程。
+        """
+        pid = session.profile_id
+        keep_live = False
+        if pid and pid in self._profiles:
+            item = self._profiles[pid]
+            theme = _normalize_theme(session.theme)
+            if theme:
+                item["theme"] = dict(theme)
+            item["owner_released"] = True
+            if user_relinquish:
+                item["relinquished"] = True
+            port = session._probe_port
+            if port is None:
+                try:
+                    port = session.controller.browser_port()
+                except Exception:  # noqa: BLE001
+                    port = None
+            if port and BrowserLauncher._is_port_ready(port):
+                self._live_profiles[pid] = {
+                    "agent_id": session.agent_id,
+                    "thread_id": session.thread_id,
+                    "agent_name": session.agent_name,
+                    "port": port,
+                    "theme": theme,
+                    "checked_at": time.monotonic(),
+                }
+                keep_live = True
+            self._save_profiles()
+        self._release_lease_locked(session)
+        session.paused = False
+        return keep_live
+
+    # 本函数于BID114引入
+    @staticmethod
+    def _detach_session_browser(session: BrowserSession) -> None:
+        """在 manager 锁**之外**断开会话的 CDP 连接。
+
+        锁顺序：``detach_browser`` 会拿 controller 的 ``_op_lock``/``_connect_lock``；
+        浏览器工具线程则可能持 controller 锁再回头拿 manager 锁。若 manager 锁
+        包住这里，就会 ABBA 死锁，所以必须先锁外断开、再锁内标记退租。
+        """
+        try:
+            session.controller.detach_browser()
+        except Exception:  # noqa: BLE001
+            logger.exception("断开浏览器 CDP 连接失败（不影响放弃接管权）")
+
+    # 本函数于BID113引入
+    def _lease_profile_locked(
+        self,
+        session: BrowserSession,
+        profile_id: str,
+        *,
+        live: bool = False,
+    ) -> str | None:
+        """把某个档案租给会话；``live=True`` 表示接管仍在运行的浏览器。"""
+        path = self._profile_dir_of(profile_id)
+        if path is None:
+            return None
+        item = self._profiles[profile_id]
+        session.profile_id = profile_id
+        session.profile_dir = path
+        session.profile_at = time.monotonic()
+        session._disconnect_count = 0
+        launcher = getattr(session.controller, "launcher", None)
+        if launcher is not None:
+            launcher.set_profile(path)
+            if live:
+                # 接管的浏览器保持它原来的颜色；新启动的进程由 theme_provider 重新取色。
+                live_item = self._live_profiles.get(profile_id) or {}
+                # 已经有存活端口：直接记成已连接，避免「刚接管、监控还没探到」的
+                # 30 秒空窗里被别的会话当成空闲档案领走。
+                port = live_item.get("port")
+                if isinstance(port, int):
+                    session._probe_connected = True
+                    session._probe_port = port
+                    session._probe_at = time.monotonic()
+                session._theme_connected = True
+                theme = _normalize_theme(live_item.get("theme")) or _normalize_theme(
+                    item.get("theme")
+                )
+                if theme:
+                    session.theme = theme
+                    session.theme_at = time.monotonic()
+                    launcher.theme = theme
+        item["last_used_at"] = _now_us()
+        item["last_agent_id"] = session.agent_id
+        item["last_thread_id"] = session.thread_id
+        item["last_agent_name"] = session.agent_name
+        # BID113/BID114：档案重新出租，旧的删除/放弃标记作废。
+        item.pop("owner_released", None)
+        item.pop("relinquished", None)
+        if live:
+            self._live_profiles.pop(profile_id, None)
+        self._save_profiles()
+        logger.debug(
+            "浏览器档案 %s 租给 %s / %s（live=%s）",
+            profile_id,
+            session.agent_id,
+            session.thread_id,
+            live,
+        )
+        return path
+
+    # 本函数于BID113引入
+    def _adopt_own_live_locked(self, session: BrowserSession) -> bool:
+        """程序重启后，把本会话上次留下的存活浏览器直接接回来（不启动新进程）。"""
+        for pid in self._ordered_profile_ids():
+            live = self._live_profiles.get(pid)
+            if not live:
+                continue
+            # BID114：用户显式放弃过的浏览器只能通过「接管已有浏览器」领养，
+            # 不能被程序重启/下一次运行自动拿回去。
+            if (self._profiles.get(pid) or {}).get("relinquished"):
+                continue
+            if (
+                str(live.get("agent_id") or ""),
+                str(live.get("thread_id") or ""),
+            ) != session.key:
+                continue
+            if not self._live_port_ready_locked(pid):
+                self._live_profiles.pop(pid, None)
+                continue
+            if self._lease_profile_locked(session, pid, live=True):
+                return True
+        return False
+
+    # 本函数于BID113引入
+    def _adopt_orphan_live_locked(self, session: BrowserSession) -> str | None:
+        """没有空闲档案时，接管「原会话已被删除」的存活浏览器，避免白开新窗口。
+
+        仍然按优先级序列顺序挑；原会话只是还没进内存（程序重启）的窗口绝不碰。
+        """
+        for pid in self._ordered_profile_ids():
+            if pid not in self._live_profiles:
+                continue
+            # BID114：显式弃养的浏览器只走「接管已有浏览器」，不做自动兜底领养。
+            if (self._profiles.get(pid) or {}).get("relinquished"):
+                continue
+            if not self._can_adopt_locked(pid, session):
+                continue
+            if not self._live_port_ready_locked(pid):
+                self._live_profiles.pop(pid, None)
+                continue
+            path = self._lease_profile_locked(session, pid, live=True)
+            if path:
+                return path
+        return None
+
+    # 本函数于BID113引入
+    def _acquire_profile(self, session: BrowserSession) -> str | None:
+        """在真正启动/接管浏览器之前，从全局池里给会话分配一个档案。
+
+        顺序：
+        1. 本会话已有租约且仍然有效 → 继续用（断线重连不换档案）；
+        2. 本会话上次留下的存活浏览器（程序重启 / 会话重建）→ 优先接管；
+        3. 按优先级序列找第一个没有被任何会话 / 存活进程占用的档案；
+        4. 没有空闲档案时，接管原会话已被删除的存活浏览器（避免白开新窗口）；
+        5. 全都被占用 → 新建一个，追加到序列末尾。
+        """
+        with self._lock:
+            # 1) 已租用：确认没有在极端竞态里被别的会话抢走。
+            if session.profile_id and session.profile_id in self._profiles:
+                other = next(
+                    (
+                        item
+                        for item in self._sessions.values()
+                        if item is not session and item.profile_id == session.profile_id
+                    ),
+                    None,
+                )
+                if other is None:
+                    path = self._profile_dir_of(session.profile_id)
+                    if path is not None:
+                        session.profile_dir = path
+                        return path
+                self._release_lease_locked(session)
+
+            # 2) 接管本会话上次留下的存活浏览器。
+            if self._adopt_own_live_locked(session):
+                return session.profile_dir
+
+            # 3) 优先级最高且空闲的档案。
+            used = self._used_profile_ids(self._sessions.values(), exclude=session)
+            for pid in self._ordered_profile_ids():
+                if pid in used:
+                    continue
+                if self._profile_port_alive(pid):
+                    # 启动发现线程还没登记它：当场上报为存活，绝不重复启动同一 profile。
+                    self._mark_live_locked(pid)
+                    continue
+                path = self._lease_profile_locked(session, pid)
+                if path:
+                    return path
+
+            # 4) 没有空闲档案，但可能有「原会话已不存在」的存活浏览器可以接管。
+            path = self._adopt_orphan_live_locked(session)
+            if path:
+                return path
+
+            # 5) 全被占用 → 新建并追加到优先级序列末尾。
+            pid = self._create_profile_locked()
+            return self._lease_profile_locked(session, pid)
+
     def _start_profile_discovery(self) -> None:
         if self._monitor_stop.is_set():
             return
         if self._discovery_thread is not None and self._discovery_thread.is_alive():
             return
-        # 只要还有带主题的 profile 就值得扫描：颜色跟「存活的浏览器进程」走，
-        # 已释放回池的 profile 的浏览器可能仍开着并继续占着颜色。
-        if not any(_normalize_theme(item.get("theme")) for item in self._profiles.values()):
+        # BID113：只要还有档案留着 DevToolsActivePort，就值得扫描——浏览器可能
+        # 是上一个进程启动的，仍占着某个档案（与是否带主题无关）。
+        if not any(self._profile_has_port_file(pid) for pid in self._profiles):
             return
         self._discovery_thread = threading.Thread(
             target=self._discover_live_profiles,
@@ -294,26 +837,13 @@ class BrowserSessionManager:
         self._discovery_thread.start()
 
     def _discover_live_profiles(self) -> None:
-        """找出程序重启后仍在监听的会话浏览器（后台线程，慢一点没关系）。"""
+        """找出程序重启后仍在监听的浏览器档案（后台线程，慢一点没关系）。"""
         try:
             with self._lock:
-                items = [(pkey, dict(item)) for pkey, item in self._profiles.items()]
-            for pkey, item in items:
+                items = [(pid, dict(item)) for pid, item in self._profiles.items()]
+            for pid, item in items:
                 if self._monitor_stop.is_set():
                     return
-                theme = _normalize_theme(item.get("theme"))
-                if not theme:
-                    continue
-                agent_id = str(item.get("agent_id") or "")
-                thread_id = str(item.get("thread_id") or "")
-                if (not agent_id or not thread_id) and "\u241f" in pkey:
-                    agent_id, thread_id = pkey.split("\u241f", 1)
-                if not agent_id or not thread_id:
-                    continue
-                key = (agent_id, thread_id)
-                with self._lock:
-                    if key in self._sessions or key in self._live_profiles:
-                        continue
                 port = self._port_from_profile_dir(item.get("profile_dir"))
                 if port is None:
                     continue
@@ -324,181 +854,160 @@ class BrowserSessionManager:
                 if not connected:
                     continue
                 with self._lock:
-                    if key in self._sessions or key in self._live_profiles:
+                    if pid in self._live_profiles:
                         continue
-                    self._live_profiles[key] = {
-                        "agent_id": agent_id,
-                        "thread_id": thread_id,
+                    self._live_profiles[pid] = {
+                        "agent_id": str(item.get("last_agent_id") or ""),
+                        "thread_id": str(item.get("last_thread_id") or ""),
+                        "agent_name": str(item.get("last_agent_name") or ""),
                         "port": port,
-                        "theme": theme,
+                        "theme": _normalize_theme(item.get("theme")),
                         "checked_at": time.monotonic(),
                     }
-                # 发现存活浏览器后让后台监控持续复核，关掉时及时释放颜色。
+                # 发现存活浏览器后让后台监控持续复核，关掉时及时归还档案与颜色。
                 self._ensure_monitor()
         except Exception:  # noqa: BLE001
-            logger.exception("扫描重启后仍存活的浏览器 profile 失败")
-
-    def _profile_dir_for(self, agent_id: str, thread_id: str, agent_name: str) -> str:
-        """给会话分配一个 profile 目录。
-
-        分配顺序（ID91 之后的「profile 池」语义）：
-
-        1. 该会话自己名下已有条目：直接用（``released`` 的顺手认领回来，
-           同名会话重建因此会拿回原 profile 与原配色）；
-        2. 池子里已释放（``released=true``）的 profile：按 FIFO 认领最早的；
-        3. 池子为空：新建目录与条目。
-        """
-        with self._lock:
-            pkey = self._profile_key(agent_id, thread_id)
-            item = self._profiles.get(pkey)
-            if item and item.get("profile_dir"):
-                path = self._profile_path(item["profile_dir"])
-                if path is not None:
-                    path.mkdir(parents=True, exist_ok=True)
-                    if item.get("released"):
-                        # 同名会话重建：认领自己释放的 profile（配色一起回来）。
-                        self._bind_profile(pkey, item, agent_id, thread_id, agent_name)
-                    return str(path)
-
-            reused = self._take_released_profile(agent_id, thread_id, agent_name)
-            if reused is not None:
-                return reused
-
-            digest = hashlib.sha1(pkey.encode("utf-8")).hexdigest()[:8]
-            folder = Path(".") / ".chrome-profiles" / _slug(agent_id) / f"{_slug(thread_id)}-{digest}"
-            path = (ROOT / folder).resolve()
-            path.mkdir(parents=True, exist_ok=True)
-            self._profiles[pkey] = {
-                "agent_id": agent_id,
-                "thread_id": thread_id,
-                "agent_name": agent_name,
-                "profile_dir": str(path.relative_to(ROOT)).replace("\\", "/"),
-                "created_at": _now(),
-            }
-            self._save_profiles()
-            return str(path)
-
-    def _bind_profile(
-        self,
-        old_key: str,
-        item: dict,
-        agent_id: str,
-        thread_id: str,
-        agent_name: str,
-    ) -> None:
-        """把一条 profile 记录改绑到新会话（清掉释放标记，颜色等属性原样保留）。"""
-        new_key = self._profile_key(agent_id, thread_id)
-        if old_key != new_key:
-            self._profiles.pop(old_key, None)
-            # 浏览器进程还活着时它在 _live_profiles 里占着颜色；profile 被认领后
-            # 这条记录要跟着改绑到新会话，否则颜色会「失联」。
-            if "\u241f" in old_key:
-                old_tuple = tuple(old_key.split("\u241f", 1))
-                live = self._live_profiles.pop(old_tuple, None)
-                if live is not None:
-                    live["agent_id"] = agent_id
-                    live["thread_id"] = thread_id
-                    self._live_profiles[(agent_id, thread_id)] = live
-        item.pop("released", None)
-        item.pop("released_at", None)
-        item["agent_id"] = agent_id
-        item["thread_id"] = thread_id
-        if agent_name:
-            item["agent_name"] = agent_name
-        item["reused_at"] = _now()
-        self._profiles[new_key] = item
-        self._save_profiles()
-
-    def _take_released_profile(
-        self, agent_id: str, thread_id: str, agent_name: str
-    ) -> str | None:
-        """从池子里按 FIFO 认领一个已释放的 profile；没有则返回 ``None``。
-
-        FIFO 用 ``released_at`` 升序（最早释放的先被复用，时间戳带微秒）；
-        同一时刻释放的条目保持 ``browser_profiles.json`` 里的书写顺序，结果确定。
-        """
-        candidates = [
-            (pkey, item)
-            for pkey, item in self._profiles.items()
-            if item.get("released") and item.get("profile_dir")
-        ]
-        candidates.sort(key=lambda pair: str(pair[1].get("released_at") or ""))
-        for pkey, item in candidates:
-            path = self._profile_path(item["profile_dir"])
-            if path is None:
-                continue
-            path.mkdir(parents=True, exist_ok=True)
-            self._bind_profile(pkey, item, agent_id, thread_id, agent_name)
-            return str(path)
-        return None
+            logger.exception("扫描重启后仍存活的浏览器档案失败")
 
     # ------------------------------------------------------------------ #
-    # profile 池：会话删除 = 释放（不关浏览器、不删目录）
+    # 档案池：删会话 = 退租（不关浏览器、不删目录）
     # ------------------------------------------------------------------ #
     def release(self, agent_id: str, thread_id: str) -> bool:
-        """把会话的 profile 释放回池（资源复用语义）。
+        """会话被删除时归还它的档案租约（BID113 / BID114）。
 
-        * **不关闭**浏览器进程、**不删除** profile 目录（登录态/主题都留着）；
-        * 只摘掉内存里的 ``BrowserSession``；
-        * 若浏览器进程还活着，把它转入 ``_live_profiles``（颜色仍算程序级占用，
-          直到进程关闭）；进程已关则颜色随之收回；
-        * 在 ``browser_profiles.json`` 里打 ``released`` / ``released_at`` 标记，
-          供下一个会话按 FIFO 认领。
+        * **不关闭**浏览器进程、**不删除**档案目录（登录态/主题都留着）；
+        * 只摘掉内存里的 ``BrowserSession``（档案本身仍留在全局池里）；
+        * 若浏览器进程还活着，把它转入 ``_live_profiles``：颜色仍算程序级占用，
+          且后续任何会话都可以按优先级接管这个仍开着的窗口；
+        * 进程已关 = 租约自然结束，什么都不用标记。
 
-        返回是否真的标记了一条 profile 记录（从未创建过 profile 的会话返回 False）。
+        返回是否真的摘掉了一个内存会话。
         """
         key = (agent_id, thread_id)
         keep_live = False
         with self._lock:
-            session = self._sessions.pop(key, None)
-            self._live_profiles.pop(key, None)
-            pkey = self._profile_key(agent_id, thread_id)
-            item = self._profiles.get(pkey)
-            if item is None:
+            session = self._sessions.get(key)
+            if session is None:
                 return False
-            item["released"] = True
-            item["released_at"] = _now_us()
-            if session is not None and session.theme:
-                item["theme"] = dict(session.theme)
-                # 浏览器进程还开着：颜色是「程序的活动进程资源」，不能因为删了
-                # 会话就释放给别的浏览器（否则两个窗口同色）。
+        # 锁外断开 CDP（锁顺序见 _detach_session_browser 的说明）。
+        self._detach_session_browser(session)
+        with self._lock:
+            session = self._sessions.get(key)
+            if session is None:
+                return False
+            # BID114：放弃/删除共用同一套「留活口」逻辑：档案转可接管。
+            keep_live = self._abandon_session_locked(session)
+            self._sessions.pop(key, None)
+        if keep_live:
+            # 让后台监控继续探测它；浏览器关掉时档案与颜色才真正空闲下来。
+            self._ensure_monitor()
+        return True
+
+    # 本函数于BID114引入
+    def relinquish(self, agent_id: str, thread_id: str) -> dict:
+        """放弃当前会话对存活浏览器的接管权（不关闭浏览器进程）。"""
+        with self._lock:
+            session = self._sessions.get((agent_id, thread_id))
+            if session is None or not session.profile_id:
+                return {"ok": False, "error": "当前会话没有可放弃的存活浏览器"}
+        state = self.probe(session, max_age=0.0)
+        if not state.get("connected"):
+            return {"ok": False, "error": "当前浏览器已关闭，无需放弃接管权"}
+        # 先锁外断开 CDP；浏览器进程保持运行。随后再锁内标记「可被接管」。
+        self._detach_session_browser(session)
+        with self._lock:
+            session = self._sessions.get((agent_id, thread_id))
+            if session is None or not session.profile_id:
+                return {"ok": False, "error": "当前会话没有可放弃的存活浏览器"}
+            keep_live = self._abandon_session_locked(session, user_relinquish=True)
+        if not keep_live:
+            return {"ok": False, "error": "当前浏览器已关闭，无需放弃接管权"}
+        self._ensure_monitor()
+        logger.info(
+            "会话 %s / %s 放弃浏览器接管权（浏览器进程保留）", agent_id, thread_id
+        )
+        return {"ok": True}
+
+    # 本函数于BID114引入
+    def takeover_abandoned(
+        self, agent_id: str, thread_id: str, agent_name: str = ""
+    ) -> dict:
+        """自动接管优先级最高的弃养浏览器（不启动新进程）。"""
+        session = self.get(agent_id, thread_id, agent_name)
+        was_relinquished = False
+        with self._lock:
+            if session.profile_id:
                 port = session._probe_port
                 if port is None:
                     try:
                         port = session.controller.browser_port()
                     except Exception:  # noqa: BLE001
                         port = None
-                if port:
-                    self._live_profiles[key] = {
-                        "agent_id": agent_id,
-                        "thread_id": thread_id,
-                        "port": port,
-                        "theme": dict(session.theme),
-                        "checked_at": time.monotonic(),
-                    }
-                    keep_live = True
-            self._save_profiles()
-        if keep_live:
-            # 让后台监控继续探测它；浏览器关掉时颜色才会真正收回。
-            self._ensure_monitor()
-        return True
+                if (port and BrowserLauncher._is_port_ready(port)) or self._launch_pending(
+                    session
+                ):
+                    return {"ok": False, "error": "当前会话已经有一个浏览器"}
+                # 失败/过期的租约：先释放，避免占着档案却连不上。
+                self._release_lease_locked(session)
+            pid = self._find_abandoned_live_locked()
+            if pid is None:
+                return {"ok": False, "error": "当前没有可接管的弃养浏览器"}
+            # 记住它原本是不是「用户显式放弃」：接管失败时原样放回，不改变语义。
+            was_relinquished = bool(
+                (self._profiles.get(pid) or {}).get("relinquished")
+            )
+            path = self._lease_profile_locked(session, pid, live=True)
+            if not path:
+                return {"ok": False, "error": "接管浏览器失败：档案不可用"}
+        try:
+            # 接管的是已经打开的浏览器：只重连 CDP，绝不 Popen 新进程。
+            session.controller.ensure_connected()
+            state = self.probe(session, max_age=0.0)
+            if not state.get("connected"):
+                raise RuntimeError("CDP 未就绪")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("接管弃养浏览器失败")
+            # 先锁外断开可能半建成的 CDP，再锁内把档案放回「可接管」。
+            self._detach_session_browser(session)
+            with self._lock:
+                self._abandon_session_locked(
+                    session, user_relinquish=was_relinquished
+                )
+            return {
+                "ok": False,
+                "error": f"接管浏览器失败：{type(exc).__name__}: {exc}",
+            }
+        self._ensure_monitor()
+        session.paused = False  # BID114：新接管的浏览器从「可操作」开始，不继承旧的暂停状态
+        logger.info(
+            "会话 %s / %s 接管了弃养浏览器（profile=%s）", agent_id, thread_id, pid
+        )
+        return {"ok": True, "port": state.get("port")}
 
     def release_agent(self, agent_id: str) -> int:
-        """删除 multi-agent 时释放它名下全部 profile（同样不关浏览器、不删目录）。"""
+        """删除 multi-agent 时归还它名下所有会话的档案租约（不关浏览器、不删目录）。"""
         keys = [key for key in list(self._sessions) if key[0] == agent_id]
         released = 0
         for key in keys:
             if self.release(*key):
                 released += 1
-        prefix = agent_id + "\u241f"
+        # BID113：程序重启后 _sessions 可能为空，但该 agent 的浏览器还开着。
+        # 把这些档案也标成「原会话已删除」，允许别的会话按优先级接管窗口。
         with self._lock:
-            for pkey, item in self._profiles.items():
-                if not pkey.startswith(prefix) or item.get("released"):
+            changed = False
+            for item in self._profiles.values():
+                if str(item.get("last_agent_id") or "") != agent_id:
                     continue
-                item["released"] = True
-                item["released_at"] = _now_us()
-                released += 1
-            if released:
+                item["owner_released"] = True
+                changed = True
+            for pid, live in self._live_profiles.items():
+                if str(live.get("agent_id") or "") != agent_id:
+                    continue
+                item = self._profiles.get(pid)
+                if item is not None and not item.get("owner_released"):
+                    item["owner_released"] = True
+                    changed = True
+            if changed:
                 self._save_profiles()
         return released
 
@@ -568,14 +1077,16 @@ class BrowserSessionManager:
                 used.add(str(border).lower())
         return used
 
-    def _saved_theme(self, agent_id: str, thread_id: str) -> dict | None:
-        item = self._profiles.get(self._profile_key(agent_id, thread_id))
+    # 本函数于BID113引入
+    def _profile_theme(self, profile_id: str | None) -> dict | None:
+        item = self._profiles.get(profile_id or "")
         if not item:
             return None
         return _normalize_theme(item.get("theme"))
 
     def _save_profile_theme(self, session: BrowserSession, theme: dict) -> None:
-        item = self._profiles.get(self._profile_key(session.agent_id, session.thread_id))
+        # BID113：配色快照跟着「档案」走，不再跟着会话。
+        item = self._profiles.get(session.profile_id or "")
         if item is None:
             return
         item["theme"] = dict(theme)
@@ -626,20 +1137,20 @@ class BrowserSessionManager:
             return False
 
     def rename_agent(self, old_id: str, new_id: str) -> bool:
-        """agent 改名时同步 profile 映射的键；不移动正在使用的 profile 目录。"""
+        """agent 改名时同步档案上的「上次使用者」；不移动正在使用的档案目录。"""
         if old_id == new_id:
             return False
         changed = False
-        marker = "\u241f"
         with self._lock:
-            for pkey, item in list(self._profiles.items()):
-                if not pkey.startswith(old_id + marker):
+            for item in self._profiles.values():  # BID113
+                if str(item.get("last_agent_id") or "") != old_id:
                     continue
-                thread_id = pkey[len(old_id) + 1:]
-                new_key = self._profile_key(new_id, thread_id)
-                item["agent_id"] = new_id
-                self._profiles.pop(pkey, None)
-                self._profiles[new_key] = item
+                item["last_agent_id"] = new_id
+                changed = True
+            for live in self._live_profiles.values():  # BID113
+                if str(live.get("agent_id") or "") != old_id:
+                    continue
+                live["agent_id"] = new_id
                 changed = True
             if changed:
                 self._save_profiles()
@@ -658,20 +1169,23 @@ class BrowserSessionManager:
                 if agent_name and session.agent_name != agent_name:
                     session.agent_name = agent_name
                 self._apply_tab_limit(session)
+                launcher = session.controller.launcher
+                if launcher.profile_provider is None:  # BID113
+                    launcher.profile_provider = (
+                        lambda s=session: self._acquire_profile(s)
+                    )
                 # 颜色只跟「仍存活的浏览器进程」走：进程在，恢复它当前的颜色；
                 # 进程已关，旧色作废（下次启动按预设列表重新分配）。
-                if session.theme is None:
-                    saved = self._saved_theme(agent_id, thread_id)
+                if session.theme is None and session.profile_id:  # BID113
+                    saved = self._profile_theme(session.profile_id)
                     if saved and self._browser_connected(session.controller):
                         session.theme = saved
                         session.theme_at = time.monotonic()
                         session._theme_connected = True
                         session._disconnect_count = 0
                         session.controller.launcher.theme = saved
-                if session.controller.launcher.theme_provider is None:
-                    session.controller.launcher.theme_provider = (
-                        lambda s=session: self._allocate_theme(s)
-                    )
+                if launcher.theme_provider is None:
+                    launcher.theme_provider = lambda s=session: self._allocate_theme(s)
                 return session
             if not agent_name:
                 try:
@@ -679,8 +1193,8 @@ class BrowserSessionManager:
                     agent_name = cfg.name or agent_id
                 except Exception:  # noqa: BLE001
                     agent_name = agent_id
-            profile_dir = self._profile_dir_for(agent_id, thread_id, agent_name)
-            launcher = BrowserLauncher(profile_dir=profile_dir, persist_global=False)
+            # BID113：创建会话时**不**分配档案，真正打开浏览器时再向全局池租。
+            launcher = BrowserLauncher(profile_dir=None, persist_global=False)
             controller = BrowserController(launcher=launcher)
             controller.tab_limit_override = self._tab_limit_for(agent_id)
             session = BrowserSession(
@@ -688,21 +1202,15 @@ class BrowserSessionManager:
                 agent_id=agent_id,
                 thread_id=thread_id,
                 agent_name=agent_name or agent_id,
-                profile_dir=profile_dir,
+                profile_dir="",
                 controller=controller,
             )
-            # 复用的池中 profile：只有它背后的浏览器进程还活着，才继承它的颜色；
-            # 进程已关则视为「颜色已收回」，等真正 launch 时按预设列表重新分配。
-            saved = self._saved_theme(agent_id, thread_id)
-            if saved and self._browser_connected(controller):
-                session.theme = saved
-                session.theme_at = time.monotonic()
-                session._theme_connected = True
-                session._disconnect_count = 0
-                launcher.theme = saved
+            launcher.profile_provider = lambda s=session: self._acquire_profile(s)
             launcher.theme_provider = lambda s=session: self._allocate_theme(s)
             self._sessions[key] = session
-            self._live_profiles.pop(key, None)
+            # 程序重启后，本会话上次打开的浏览器可能还活着：直接接回来，
+            # 这样状态接口在第一次工具调用前也能看到它。
+            self._adopt_own_live_locked(session)  # BID113
             self._ensure_monitor()
             try:
                 from app.runtime.floating_stop import FloatingStop
@@ -735,11 +1243,11 @@ class BrowserSessionManager:
             self._monitor_stop.wait(1.5)
 
     def _refresh_live_profiles(self) -> None:
-        """复核程序重启后发现的浏览器；关掉后不能继续占着颜色。"""
+        """复核程序重启后发现的浏览器档案；关掉后档案与颜色都要真正空闲下来。"""
         with self._lock:
             items = list(self._live_profiles.items())
         now = time.monotonic()
-        for key, item in items:
+        for profile_id, item in items:  # BID113：key 是档案 id
             if now - float(item.get("checked_at") or 0.0) < 1.0:
                 continue
             try:
@@ -749,7 +1257,7 @@ class BrowserSessionManager:
             item["checked_at"] = now
             if not connected:
                 with self._lock:
-                    self._live_profiles.pop(key, None)
+                    self._live_profiles.pop(profile_id, None)
 
     def shutdown(self) -> None:
         self._monitor_stop.set()
@@ -809,6 +1317,10 @@ class BrowserSessionManager:
                     session.theme = None
                     session.theme_at = 0.0
                     session._theme_connected = False
+                    # BID113：浏览器进程关闭 = 档案租约结束，档案回到全局池，
+                    # 下一个打开浏览器的会话按优先级重新取用它。
+                    with self._lock:
+                        self._release_lease_locked(session)
         return {"connected": connected, "port": port, "paused": session.paused}
 
     def status(self, agent_id: str, thread_id: str) -> dict:
@@ -864,8 +1376,8 @@ class BrowserSessionManager:
                 continue
             theme = _normalize_theme(session.theme)
             if theme is None:
-                # 兼容旧 profile / 程序重启后尚未触发 launch 的极少数情况。
-                theme = self._saved_theme(session.agent_id, session.thread_id)
+                # 兼容旧档案 / 程序重启后尚未触发 launch 的极少数情况。
+                theme = self._profile_theme(session.profile_id)  # BID113
                 if theme is None:
                     continue
                 session.theme = theme
@@ -883,8 +1395,12 @@ class BrowserSessionManager:
         with self._lock:
             discovered = list(self._live_profiles.items())
         now = time.monotonic()
-        for key, item in discovered:
-            if key in seen:
+        for profile_id, item in discovered:  # BID113：key 是档案 id
+            live_key = (
+                str(item.get("agent_id") or ""),
+                str(item.get("thread_id") or ""),
+            )
+            if not live_key[0] or not live_key[1] or live_key in seen:
                 continue
             if live and now - float(item.get("checked_at") or 0.0) >= 1.0:
                 try:
@@ -894,15 +1410,15 @@ class BrowserSessionManager:
                 item["checked_at"] = now
                 if not connected:
                     with self._lock:
-                        self._live_profiles.pop(key, None)
+                        self._live_profiles.pop(profile_id, None)
                     continue
             theme = _normalize_theme(item.get("theme"))
             if theme is None:
                 continue
             entries.append(
                 {
-                    "agent_id": item["agent_id"],
-                    "thread_id": item["thread_id"],
+                    "agent_id": live_key[0],
+                    "thread_id": live_key[1],
                     "border_color": theme["border_color"],
                     "text_color": theme["text_color"],
                 }

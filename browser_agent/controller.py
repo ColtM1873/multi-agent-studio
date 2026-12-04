@@ -529,6 +529,34 @@ class BrowserController:
         except Exception:  # noqa: BLE001
             return None
 
+    # 本函数于BID114引入
+    def detach_browser(self) -> None:
+        """放弃对当前浏览器的接管：只断开 CDP 连接并清掉绑定状态。
+
+        浏览器进程**不关闭**、profile 目录**不删除**：它会被浏览器档案池标记为
+        「可被接管」，下一个会话可以通过「接管已有浏览器」重新连上它。
+        """
+        with self._op_lock:
+            with self._connect_lock:
+                client = self.client
+                self.client = None
+                # 这些状态都绑定在「当前这个浏览器进程」上：换会话接管后必须重来，
+                # 否则旧 target / 旧 diff 基线会污染新接管的页面。
+                self.focused_target_id = None
+                self._registries.clear()
+                self._prev_trees.clear()
+                self._tab_lru.clear()
+                self._browser_cdp_url = ""
+                self._noop_counts.clear()
+                self._last_error = ""
+                with self._studio_marker_lock:
+                    self._studio_marked_targets.clear()
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
     # ------------------------------------------------------------------ #
     # connection
     # ------------------------------------------------------------------ #

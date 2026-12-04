@@ -263,8 +263,8 @@ const I18N_EN = {
   "已清空当前会话的常用 prompt": "Cleared this session's common prompt",
   "点击查看完整内容": "Click to view the full content",
   "开启浏览器接管功能": "Enable browser takeover",
-  "开启后，会向主 agent 注入一组浏览器接管工具（占用上下文）。只有需要让 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：勾选这里之后，所有子 agent 的「开启浏览器接管功能」开关都会隐藏；想换成某个子 agent，先取消这里的勾选。<br/><br/>由主 agent 开启时，会话页有「打开浏览器」「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」四个按钮。": "When enabled, a set of browser-takeover tools is injected into the main agent (consuming context). Only turn it on when the agent needs to operate a browser.<br/><br/>⚠ Only one of the main agent and all sub-agents may enable browser takeover (within a conversation the main agent and sub-agents share one browser instance): once this is checked, every sub-agent's \"Enable browser takeover\" switch is hidden; to switch to a sub-agent, uncheck this first.<br/><br/>When enabled on the main agent, the chat page shows four buttons: \"Open browser\", \"Ask the agent to start taking over the browser\", \"Privacy masking mode\" and \"Inject sensitive-info replacement list\".",
-  "开启后，会向该子 agent 注入一组浏览器接管工具（占用上下文）。只有需要让这个子 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：主 agent 已开启时这里不会显示；多个子 agent 之间也只能开启一个，勾选后其余开关都会隐藏。<br/><br/>由子 agent 开启时，会话页只显示「打开浏览器」一个按钮（「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」目前只在主 agent 开启时提供）。": "When enabled, a set of browser-takeover tools is injected into this sub-agent (consuming context). Only turn it on when this sub-agent needs to operate a browser.<br/><br/>⚠ Only one of the main agent and all sub-agents may enable browser takeover (within a conversation the main agent and sub-agents share one browser instance): this switch is not shown when the main agent already enabled it, and only one of several sub-agents may enable it — once checked, the other switches are hidden.<br/><br/>When enabled on a sub-agent, the chat page shows only the \"Open browser\" button (\"Ask the agent to start taking over the browser\", \"Privacy masking mode\" and \"Inject sensitive-info replacement list\" are currently available only when the main agent enables takeover).",
+  "开启后，会向主 agent 注入一组浏览器接管工具（占用上下文）。只有需要让 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：勾选这里之后，所有子 agent 的「开启浏览器接管功能」开关都会隐藏；想换成某个子 agent，先取消这里的勾选。<br/><br/>由主 agent 开启时，会话页有「打开浏览器」「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」四个常驻按钮；此外，当前会话有归属的存活浏览器时会在「注入 敏感信息替换列表」上方显示「放弃浏览器接管权」，没有归属浏览器但存在被放弃接管权的浏览器时显示「接管已有浏览器」。": "When enabled, a set of browser-takeover tools is injected into the main agent (consuming context). Only turn it on when the agent needs to operate a browser.<br/><br/>⚠ Only one of the main agent and all sub-agents may enable browser takeover (within a conversation the main agent and sub-agents share one browser instance): once this is checked, every sub-agent's \"Enable browser takeover\" switch is hidden; to switch to a sub-agent, uncheck this first.<br/><br/>When enabled on the main agent, the chat page shows four persistent buttons: \"Open browser\", \"Ask the agent to start taking over the browser\", \"Privacy masking mode\" and \"Inject sensitive-info replacement list\"; additionally, \"Relinquish browser ownership\" appears above \"Inject sensitive-info replacement list\" while this conversation owns a live browser, and \"Take over an existing browser\" appears when it owns none but some browser's ownership was relinquished.",
+  "开启后，会向该子 agent 注入一组浏览器接管工具（占用上下文）。只有需要让这个子 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：主 agent 已开启时这里不会显示；多个子 agent 之间也只能开启一个，勾选后其余开关都会隐藏。<br/><br/>由子 agent 开启时，会话页只显示「打开浏览器」以及按状态出现的「放弃浏览器接管权 / 接管已有浏览器」按钮（「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」目前只在主 agent 开启时提供）。": "When enabled, a set of browser-takeover tools is injected into this sub-agent (consuming context). Only turn it on when this sub-agent needs to operate a browser.<br/><br/>⚠ Only one of the main agent and all sub-agents may enable browser takeover (within a conversation the main agent and sub-agents share one browser instance): this switch is not shown when the main agent already enabled it, and only one of several sub-agents may enable it — once checked, the other switches are hidden.<br/><br/>When enabled on a sub-agent, the chat page shows only the \"Open browser\" button plus the state-dependent \"Relinquish browser ownership / Take over an existing browser\" button (\"Ask the agent to start taking over the browser\", \"Privacy masking mode\" and \"Inject sensitive-info replacement list\" are currently available only when the main agent enables takeover).",
   "允许 Agent保留的最大标签页数": "Max tabs the agent may keep",
   "Agent 主动关闭标签页要花掉上下文，实际上很少这么做；于是「目前打开的标签页有哪些」会越列越长、白烧 token。这里设一个上限，超出的标签页按 LRU（最久未使用的先关）自动关闭，并在返回给模型的内容里注明关了哪些。<br/><br/>计数按浏览器进程算：同一个浏览器里的所有标签页都算在内（包括你自己手动打开的），当前聚焦的标签页永不关闭。两个 multi-agent 共用同一个浏览器时，按最近一次配置的 multi-agent 的值为准。<br/><br/>默认 4，最小 3（聚焦页不能关，1~2 会逼出「新页和聚焦页只能留一个」的死结），最大 50。<br/><br/>这一项属于浏览器本身（本 multi-agent 共用一份值）：主 agent 或子 agent 谁开启「开启浏览器接管功能」，它就显示在谁的开关下面。": "Closing tabs costs the agent context, so it rarely does it — and the list of currently open tabs keeps growing, burning tokens for nothing. Set a cap here: tabs beyond it are closed automatically by LRU (least recently used first), and the reply to the model notes which ones were closed.<br/><br/>Tabs are counted per browser process: every tab in that browser counts (including ones you opened yourself), and the focused tab is never closed. If two multi-agents share one browser, the value configured most recently applies.<br/><br/>Default 4, minimum 3 (the focused tab cannot be closed; 1–2 would force a dead end where the new tab and the focused tab cannot coexist), maximum 50.<br/><br/>This cap belongs to the browser itself (one shared value per multi-agent): it is shown under the switch of whichever agent (main or sub) enables browser takeover.",
   "开启记忆读取/写入功能": "Enable memory read/write",
@@ -293,6 +293,15 @@ const I18N_EN = {
   "已在桌面显示一个始终置顶的「停止」悬浮按钮（无论切到哪个应用或页面都能看到）。红色表示 Agent 可以操作浏览器；点击它变成绿色「继续」，此时 Agent 的所有浏览器操作会被立即暂停，等待你的后续指示。可拖动它旁边的 ✥ 把手移动位置，再次点击可恢复。": "A desktop-level, always-on-top \"Stop\" button has been shown (visible no matter which app or page you switch to). Red means the agent may operate the browser; click it to turn green \"Continue\", which immediately pauses all browser actions until you give further instructions. Drag the ✥ handle beside it to move it. Click again to resume.",
   "请先点击「继续」按钮，再提示 Agent 接管浏览器。": "Please click \"Continue\" first, then ask the agent to take over.",
   "打开浏览器失败": "Failed to open the browser",
+  "放弃浏览器接管权": "Relinquish browser ownership", // BID114
+  "接管已有浏览器": "Take over an existing browser", // BID114
+  "放弃对当前浏览器的接管权（浏览器窗口保留，可被其他会话接管）": "Give up control of the current browser (the browser window stays open and can be taken over by another conversation)", // BID114
+  "自动接管优先级最高的、已被放弃接管权的浏览器": "Automatically take over the highest-priority browser whose ownership was relinquished", // BID114
+  "已放弃浏览器接管权": "Browser ownership relinquished", // BID114
+  "已接管浏览器": "Browser taken over", // BID114
+  "放弃浏览器接管权失败": "Failed to relinquish browser ownership", // BID114
+  "接管已有浏览器失败": "Failed to take over the existing browser", // BID114
+  "Agent 正在运行，请等本轮结束后再操作浏览器接管权": "The agent is running; change browser ownership after this round finishes.", // BID114
   "获取当前页面内容失败": "Failed to fetch the current page content",
   "本对话已注入过接管提示（每个对话仅注入一次）": "This conversation already has the takeover hint (only once per conversation).",
   "已开启：发送时会把当前聚焦标签页内容追加到消息之后（发送后自动关闭）": "On: the focused tab's content will be appended after your message when sending (turns off automatically after sending).",
@@ -8878,7 +8887,7 @@ function buildForm(cfg, canEditSubs) {
 
     <div class="form-card"><h4>${t("主 agent")}</h4><div class="form-grid">
       <div class="field full takeover-switch-field" id="mainBrowserTakeoverField">
-        <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" id="f_browser_takeover" ${browserTakeover ? "checked" : ""}> 🌐 ${t("开启浏览器接管功能")} ${info("开启后，会向主 agent 注入一组浏览器接管工具（占用上下文）。只有需要让 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：勾选这里之后，所有子 agent 的「开启浏览器接管功能」开关都会隐藏；想换成某个子 agent，先取消这里的勾选。<br/><br/>由主 agent 开启时，会话页有「打开浏览器」「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」四个按钮。")}</label>
+        <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" id="f_browser_takeover" ${browserTakeover ? "checked" : ""}> 🌐 ${t("开启浏览器接管功能")} ${info("开启后，会向主 agent 注入一组浏览器接管工具（占用上下文）。只有需要让 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：勾选这里之后，所有子 agent 的「开启浏览器接管功能」开关都会隐藏；想换成某个子 agent，先取消这里的勾选。<br/><br/>由主 agent 开启时，会话页有「打开浏览器」「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」四个常驻按钮；此外，当前会话有归属的存活浏览器时会在「注入 敏感信息替换列表」上方显示「放弃浏览器接管权」，没有归属浏览器但存在被放弃接管权的浏览器时显示「接管已有浏览器」。")}</label>
       </div>
       <div class="field full" id="browserTabMaxField" style="${browserTakeover ? "" : "display:none;"}">
         <label>${t("允许 Agent保留的最大标签页数")} ${info("Agent 主动关闭标签页要花掉上下文，实际上很少这么做；于是「目前打开的标签页有哪些」会越列越长、白烧 token。这里设一个上限，超出的标签页按 LRU（最久未使用的先关）自动关闭，并在返回给模型的内容里注明关了哪些。<br/><br/>计数按浏览器进程算：同一个浏览器里的所有标签页都算在内（包括你自己手动打开的），当前聚焦的标签页永不关闭。两个 multi-agent 共用同一个浏览器时，按最近一次配置的 multi-agent 的值为准。<br/><br/>默认 4，最小 3（聚焦页不能关，1~2 会逼出「新页和聚焦页只能留一个」的死结），最大 50。<br/><br/>这一项属于浏览器本身（本 multi-agent 共用一份值）：主 agent 或子 agent 谁开启「开启浏览器接管功能」，它就显示在谁的开关下面。")}</label>
@@ -9268,7 +9277,7 @@ function subAgentBox(s, key, canEdit) {
     <div class="form-grid">
       <div class="field"><label>${t("名称")} name ${info("子 agent 标识，会作为工具名呈现给主 agent，创建后不可更改。")}</label><input data-f="name" value="${esc(s.name)}" ${canEdit ? "" : "readonly"}${ph("sub_name")}></div>
       <div class="field full takeover-switch-field" data-f="browser_takeover_field">
-        <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" data-f="browser_takeover" ${s.browser_takeover ? "checked" : ""}> 🌐 ${t("开启浏览器接管功能")} ${info("开启后，会向该子 agent 注入一组浏览器接管工具（占用上下文）。只有需要让这个子 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：主 agent 已开启时这里不会显示；多个子 agent 之间也只能开启一个，勾选后其余开关都会隐藏。<br/><br/>由子 agent 开启时，会话页只显示「打开浏览器」一个按钮（「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」目前只在主 agent 开启时提供）。")}</label>
+        <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" data-f="browser_takeover" ${s.browser_takeover ? "checked" : ""}> 🌐 ${t("开启浏览器接管功能")} ${info("开启后，会向该子 agent 注入一组浏览器接管工具（占用上下文）。只有需要让这个子 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：主 agent 已开启时这里不会显示；多个子 agent 之间也只能开启一个，勾选后其余开关都会隐藏。<br/><br/>由子 agent 开启时，会话页只显示「打开浏览器」以及按状态出现的「放弃浏览器接管权 / 接管已有浏览器」按钮（「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」目前只在主 agent 开启时提供）。")}</label>
       </div>
       ${modelBlockHTML(s.llm_provider_name, s.model, s.api_key, "sub_api_key")}
       <div class="field full" data-f="ft_toggle_field">
@@ -12547,6 +12556,8 @@ async function renderChatView() {
             <button class="btn small" id="browserHintBtn"><span class="tk-dot"></span>${t("提示Agent开始接管浏览器")}</button>
             <button class="btn small" id="privacyMaskBtn"><span class="tk-dot"></span>${t("隐私遮蔽模式")}</button>
             <button class="btn small" id="sensitiveInjectBtn"><span class="tk-dot"></span>${t("注入 敏感信息替换列表")}</button>
+            <!-- BID114：浏览器接管权转移。放弃时浏览器进程保留，可被其他会话接管。 -->
+            <button class="btn small" id="browserOwnershipBtn" style="display:none;"><span class="tk-dot"></span><span id="browserOwnershipLabel">${t("放弃浏览器接管权")}</span></button>
           </div>
         </div>
       </div>
@@ -13047,9 +13058,11 @@ async function renderChatView() {
     const hintBtn = $("#browserHintBtn");
     const sensitiveBtn = $("#sensitiveInjectBtn");
     const privacyBtn = $("#privacyMaskBtn");
+    const ownershipBtn = $("#browserOwnershipBtn"); // BID114
+    const ownershipLabel = $("#browserOwnershipLabel"); // BID114
     const sensitiveBlockEl = $("#sensitiveInjectBlock");
     const takeoverBlockEl = $("#takeoverInjectBlock");
-    if (!actionsEl || !openBtn || !hintBtn || !sensitiveBtn || !privacyBtn || !sensitiveBlockEl || !takeoverBlockEl) return;
+    if (!actionsEl || !openBtn || !hintBtn || !sensitiveBtn || !privacyBtn || !ownershipBtn || !ownershipLabel || !sensitiveBlockEl || !takeoverBlockEl) return;
 
     let takeoverOn = false;
     // 由子 agent 开启（主 agent 未开启）时：只显示「打开浏览器」一个按钮。
@@ -13074,6 +13087,7 @@ async function renderChatView() {
 
     let paused = false;
     let lastConnected = false;
+    let hasAbandoned = false; // BID114：是否存在可被接管的弃养浏览器
     let domTimer = null;
     let domFetching = false;
 
@@ -13235,12 +13249,35 @@ async function renderChatView() {
       }).catch(() => {});
     }
 
+    // BID114：浏览器接管权转移按钮的状态机。
+    // 有归属的存活浏览器 → 「放弃浏览器接管权」；没有归属但存在弃养浏览器 →
+    // 「接管已有浏览器」；两者都没有 → 隐藏。
+    function updateOwnershipUI() {
+      // Agent 运行期间禁止切换接管权（点击处还有一道 toast 兜底）。
+      ownershipBtn.classList.toggle("is-disabled", !!isRunning);
+      if (lastConnected) {
+        ownershipBtn.style.display = "";
+        ownershipLabel.textContent = t("放弃浏览器接管权");
+        ownershipBtn.title = t("放弃对当前浏览器的接管权（浏览器窗口保留，可被其他会话接管）");
+        ownershipBtn.classList.remove("on");
+      } else if (hasAbandoned) {
+        ownershipBtn.style.display = "";
+        ownershipLabel.textContent = t("接管已有浏览器");
+        ownershipBtn.title = t("自动接管优先级最高的、已被放弃接管权的浏览器");
+        ownershipBtn.classList.remove("on");
+      } else {
+        ownershipBtn.style.display = "none";
+        ownershipBtn.title = "";
+      }
+    }
+
     async function refreshBrowserUI() {
-      let st = { connected: false, port: null, paused: false };
+      let st = { connected: false, port: null, paused: false, has_abandoned: false };
       try { st = await api(`/api/browser/status?agent_id=${encodeURIComponent(S.agentId)}&thread_id=${encodeURIComponent(S.threadId)}`); } catch (e) {}
       const wasConnected = lastConnected;
       lastConnected = !!st.connected;
       paused = !!st.paused;
+      hasAbandoned = !!st.has_abandoned; // BID114
       if (st.connected) {
         openBtn.classList.add("on");
         openBtn.classList.add("is-disabled");
@@ -13250,6 +13287,7 @@ async function renderChatView() {
         openBtn.classList.remove("is-disabled");
         openBtn.title = "";
       }
+      updateOwnershipUI(); // BID114
       updateHintState();
       return { connected: !!st.connected, wasConnected };
     }
@@ -13318,6 +13356,48 @@ async function renderChatView() {
         }
         startDomPolling();
       } catch (e) { takeoverHintReset(); toast(e.message, true); }
+    };
+
+    // BID114：放弃 / 接管浏览器接管权。浏览器进程全程保留，只转移 CDP 控制权。
+    ownershipBtn.onclick = async () => {
+      if (isRunning) {
+        toast(t("Agent 正在运行，请等本轮结束后再操作浏览器接管权"), true);
+        return;
+      }
+      if (ownershipBtn.disabled) return;
+      ownershipBtn.disabled = true;
+      ownershipBtn.classList.add("is-disabled");
+      try {
+        if (lastConnected) {
+          const r = await api("/api/browser/relinquish", {
+            method: "POST",
+            body: JSON.stringify({ agent_id: S.agentId, thread_id: S.threadId }),
+          });
+          if (!r || !r.ok) {
+            toast((r && r.error) || t("放弃浏览器接管权失败"), true);
+          } else {
+            // 页面预览属于刚放弃的浏览器，不能继续注入到消息里。
+            takeoverHintReset();
+            toast(t("已放弃浏览器接管权"));
+          }
+        } else {
+          const r = await api("/api/browser/takeover", {
+            method: "POST",
+            body: JSON.stringify({ agent_id: S.agentId, thread_id: S.threadId }),
+          });
+          if (!r || !r.ok) {
+            toast((r && r.error) || t("接管已有浏览器失败"), true);
+          } else {
+            toast(t("已接管浏览器"));
+            await showFloating();
+          }
+        }
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        ownershipBtn.disabled = false;
+        await refreshBrowserUI();
+      }
     };
 
     updateHintState();

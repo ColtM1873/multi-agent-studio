@@ -325,13 +325,33 @@ def _migrate_store_migration_agents(config_dir: Path, old: str, new: str) -> boo
 
 
 def _migrate_browser_profiles(config_dir: Path, old: str, new: str) -> bool:
-    """ID91：agent 改名时同步按会话浏览器 profile 映射的 agent_id / 键。"""
+    """同步浏览器档案登记表里的 agent 标识。
+
+    BID113 起 ``browser_profiles.json`` 是全局档案池（``{"version":2,"profiles":{...}}``），
+    档案 id 不再包含 agent id；改名只需改 ``last_agent_id``。同时兼容还没升级的
+    旧版「会话 → profile」映射（key = ``agent_id\\u241fthread_id``）。
+    """
     path = Path(config_dir) / "browser_profiles.json"
     if old == new or not path.exists():
         return False
     data = _load_json(path, None)
     if not isinstance(data, dict):
         return False
+
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict):
+        changed = False
+        for item in profiles.values():
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("last_agent_id") or "") != old:
+                continue
+            item["last_agent_id"] = new
+            changed = True
+        if changed:
+            _write_json(path, data)
+        return changed
+
     marker = "\u241f"
     changed = False
     for pkey, item in list(data.items()):

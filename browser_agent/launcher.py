@@ -47,16 +47,48 @@ class BrowserLauncher:
         # 不读写全局 config.json 的 last_port（那是单实例兼容路径）。
         self.profile_dir = str(profile_dir) if profile_dir else None
         self.persist_global = bool(persist_global)
+        # BID113：多实例会话不再把 profile 永久绑在会话上。真正要启动/接管浏览器时，
+        # 由 profile_provider 从全局档案池里现取「优先级最高且未被占用」的档案。
+        self.profile_provider: Optional[Callable[[], Optional[str]]] = None
         # 浏览器配色：theme 可直接给定；theme_provider 在真正 launch() 前现取，
         # 这样「按用户列表顺序取色 / 不重复」的分配落在实际打开浏览器的时刻。
         self.theme: Optional[dict] = theme
         self.theme_provider = theme_provider
+
+    # 本函数于BID113引入
+    def set_profile(self, profile_dir: Optional[str]) -> None:
+        """切换到另一个浏览器档案（profile 目录），并清掉属于旧档案的端口状态。
+
+        只有目录真的变了才清：同一档案断线重连时 ``self.port`` 仍然有效，
+        清掉会让下一次 ``ensure_browser()`` 多等一轮端口探测。
+        """
+        text = str(profile_dir) if profile_dir else None
+        if text == self.profile_dir:
+            return
+        self.profile_dir = text
+        self.port = None
+        self.ws_url = None
+        self.cdp_url = None
+        self.theme = None
+        # BID114：换档案 = 与旧浏览器进程解除关系。放弃接管权时浏览器进程仍活着，
+        # 但它的句柄不能再被这个会话拿去复用/终止，所以这里一并丢掉。
+        self.process = None
 
     # ------------------------------------------------------------------ #
     # public API
     # ------------------------------------------------------------------ #
     def ensure_browser(self) -> dict:
         """Reuse a live browser if possible, otherwise launch a fresh one."""
+        if self.profile_provider is not None:
+            # BID113：先决定本次要用的档案。分配必须在「复用旧进程」之前完成，
+            # 否则空租约会拿着旧档案的端口去复用，池子的优先级就形同虚设。
+            try:
+                chosen = self.profile_provider()
+            except Exception:  # noqa: BLE001
+                logger.exception("选择浏览器档案失败")
+            else:
+                if chosen:
+                    self.set_profile(chosen)
         existing = self._reuse_existing()
         if existing:
             return existing
@@ -64,7 +96,14 @@ class BrowserLauncher:
 
     def launch(self) -> dict:
         browser_path, browser_type = cfgmod.discover_browser()
-        user_data_dir = self.profile_dir or cfgmod.get_user_data_dir()
+        # BID113：按会话隔离的实例必须显式拿到档案目录；绝不回退到单实例的全局
+        # profile，否则两个会话会同时占用同一个 user-data-dir。
+        if self.persist_global:
+            user_data_dir = self.profile_dir or cfgmod.get_user_data_dir()  # BID113
+        else:
+            user_data_dir = self.profile_dir  # BID113
+        if not user_data_dir:
+            raise BrowserLaunchError("未分配浏览器档案，无法启动浏览器。")  # BID113
         Path(user_data_dir).mkdir(parents=True, exist_ok=True)
         self.user_data_dir = user_data_dir
 
@@ -178,9 +217,11 @@ class BrowserLauncher:
 
         if self.profile_dir:
             port = self._port_from_profile()
-        else:
+        elif self.persist_global:  # BID113：会话实例没有档案时绝不读全局 last_port
             cfg = cfgmod.load_config()
             port = cfg.get("last_port")
+        else:
+            port = None  # BID113
         if isinstance(port, int) and self._is_port_ready(port):
             try:
                 ws_url = self._wait_until_ready(port, timeout=timing.get().launch.reuse_timeout)
@@ -241,6 +282,8 @@ class BrowserLauncher:
             self.cdp_url = f"http://127.0.0.1:{port}/"
             return port
         if not self.profile_dir:
+            if not self.persist_global:
+                return None  # BID113：会话实例没有档案时不回退全局 last_port
             cfg = cfgmod.load_config()
             port = cfg.get("last_port")
             if isinstance(port, int) and self._is_port_ready(port):

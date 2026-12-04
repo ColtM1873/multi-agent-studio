@@ -313,7 +313,7 @@ html.pair-bold-input .edit-highlight .pair-sym {
   background: #e5e7eb; border-color: #d1d5db; color: var(--text-muted);
   cursor: not-allowed; opacity: 1;
 }
-/* 右列：浏览器工具四按键，同样贴住底界；column-reverse 让收缩时从上方折叠 */
+/* 右列：浏览器工具按钮（打开 / 提示 / 隐私 / 敏感列表 / 接管权）；同样贴住底界，column-reverse 让收缩时从上方折叠 */
 .browser-takeover-actions {
   display: none; flex: 0 0 auto; flex-direction: column-reverse; gap: 6px;
   justify-content: flex-start; align-items: stretch; min-height: 0;
@@ -334,7 +334,7 @@ html.pair-bold-input .edit-highlight .pair-sym {
 #codeInputModeBtn.on .date-dot { background: #22c55e; }
 
 /* ── 浏览器接管 ─────────────────────────── */
-/* 四个浏览器开关按钮成组放在右侧按钮列顶部（显示/隐藏由 JS 控制） */
+/* 浏览器工具按钮成组放在右侧按钮列顶部（显示/隐藏由 JS 控制） */
 .browser-takeover-actions .btn { white-space: nowrap; }
 /* 「提示Agent开始接管浏览器」开关：开启后长亮绿灯（发送后自动关闭） */
 .browser-takeover-actions .tk-dot {
