@@ -591,7 +591,7 @@ class BrowserController:
             bid065_trace.mark_elapsed("controller.ensure_connected TOTAL(重建)", _bid065_t0)  # BID065
 
     def _mark_studio_target(self, target_id: str) -> None:
-        if self.client is None or not studio_marker.marker_enabled():
+        if self.client is None or not studio_marker.title_marker_enabled():  # BID112
             return
         if not target_id:
             return
@@ -609,7 +609,7 @@ class BrowserController:
             self._studio_marked_targets.add(target_id)
 
     def _sync_studio_marker(self, targets=None) -> None:
-        if self.client is None or not studio_marker.marker_enabled():
+        if self.client is None or not studio_marker.title_marker_enabled():  # BID112
             return
         if targets is None:
             try:

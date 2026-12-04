@@ -107,6 +107,11 @@ class BrowserLauncher:
             # 大量站点的风控/验证码据此直接拒绝或判验证失败。关掉 Blink 的
             # ``AutomationControlled`` 特性后实测恢复为 false，且不改其它指纹。
             "--disable-blink-features=AutomationControlled",  # BID112
+            # BID112：Chrome 会把 ``--disable-blink-features`` 当成「不受支持的命令行
+            # 标记」并弹黄色信息栏（稳定性和安全性会有所下降）。``--test-type`` 是
+            # 官方测试参数，启动器会据此跳过这条 infobar；实测 ``navigator.webdriver``
+            # 仍为 false，其它指纹不变。
+            "--test-type",  # BID112
             "--disable-popup-blocking",
             "--disable-prompt-on-repost",
             "--disable-sync",

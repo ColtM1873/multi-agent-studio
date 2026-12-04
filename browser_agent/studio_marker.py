@@ -103,6 +103,19 @@ def marker_enabled() -> bool:
     return value not in {"0", "false", "off", "no"}
 
 
+# 本函数于BID112引入
+def title_marker_enabled() -> bool:
+    """Whether to append the `` · Studio`` suffix to page titles.
+
+    BID112：默认关闭。后缀是纯视觉标记，但每个页面都要改写 ``document.title``
+    （对反爬是一处可检测面），且实测在不同站点上表现不一致。需要恢复旧行为时
+    设 ``STUDIO_TITLE_MARKER=1``；浏览器主题色仍由 ``STUDIO_BROWSER_MARKER``
+    独立控制，不受这里影响。
+    """
+    value = os.environ.get("STUDIO_TITLE_MARKER", "0").strip().lower()
+    return value not in {"0", "false", "off", "no"}
+
+
 def strip_title_marker(title: object) -> str:
     text = str(title or "")
     suffixes = (TITLE_SUFFIX, TITLE_SUFFIX.lstrip())
@@ -319,9 +332,12 @@ def apply_profile_theme(
 
 
 def apply_title_marker(client, target_id: str, session_id: Optional[str] = None) -> None:
-    """Inject the title suffix into the current document and future navigations."""
-    if not marker_enabled():
-        return
+    """Inject the title suffix into the current document and future navigations.
+
+    BID112：默认不注入（见 :func:`title_marker_enabled`）；只保留主题色标记。
+    """
+    if not title_marker_enabled():  # BID112
+        return  # BID112
     session_id = session_id or client.attach(target_id)
     client.enable_page_domains(session_id)
     client.send(
