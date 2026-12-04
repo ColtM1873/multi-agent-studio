@@ -1,8 +1,14 @@
 [中文](#multi-agent-studio) | [English](#multi-agent-studio-english)
 
 # Multi-Agent Studio
+内置浏览器接管功能的多智能体工作台
 
-> 基于 [LangGraph General-Use Multi-Agent Framework](https://github.com/ColtM1873/LangGraph-General-Use-Multi-Agent-Framework) 构建的**本地多智能体工作台**：Supervisor–Worker 编排 + 现代 Web GUI，Windows 单机运行。
+### 使用示例视频
+
+https://github.com/user-attachments/assets/b727b278-0151-4ca6-9cca-3de817366845
+
+> 灰字儿模板提示词大意：打开这个公司的校招官网，参考本地的 简历文件，看看哪些岗位可以投递，然后按优先级排一个序。
+> 同样的操作可以应用于填申请表。
 
 ## 目录
 
@@ -18,7 +24,7 @@
 
 ### 第一步：前置软件
 
-1. **PostgreSQL**：如果使用Lite版本的sqlite子版本，则不需要
+1. （如果使用Lite版本的sqlite子版本，则不需要）**PostgreSQL**
 
 ### 第二步：下载
 
@@ -155,15 +161,15 @@
 
 ### 主界面 · 设置菜单
 
-![主界面设置菜单](show_case_pics/zh-main-settings-menu.png)
+![主界面设置菜单](show_case/zh-main-settings-menu.png)
 
 ### 选择会话
 
-![选择会话](show_case_pics/zh-session-selection.png)
+![选择会话](show_case/zh-session-selection.png)
 
 ### 子 agent 流式输出
-![子 agent 流式输出](show_case_pics/zh-subagent-streaming_one.png)
-![子 agent 流式输出](show_case_pics/zh-subagent-streaming_two.png)
+![子 agent 流式输出](show_case/zh-subagent-streaming_one.png)
+![子 agent 流式输出](show_case/zh-subagent-streaming_two.png)
 
 ## 架构
 
@@ -342,15 +348,11 @@ Where conversation history lives depends on the storage backend chosen at instal
 
 ### Main UI · Settings menu
 
-![Main UI settings menu](show_case_pics/en-main-settings-menu.png)
+![Main UI settings menu](show_case/en-main-settings-menu.png)
 
 ### Thread selection
 
-![Thread selection](show_case_pics/en-session-selection.png)
-
-### Sub-agent streaming output
-
-![Sub-agent streaming output](show_case_pics/en-subagent-streaming.png)
+![Thread selection](show_case/en-session-selection.png)
 
 ## Architecture
 

@@ -69,3 +69,6 @@ opencode.json
 
 # PDF / MD 转换调试产物（原始 PDF、中间 MD，本地保留，不入库）
 /PDF_MD_Debug/
+
+# 演示视频不入库：README 里走 GitHub user-attachments 外链，避免源码包体积变大
+*.mp4
