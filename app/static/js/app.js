@@ -280,6 +280,8 @@ const I18N_EN = {
   "开启后回到老版本方式：主 agent 恒拥有文件读写工具、子 agent 恒没有；配置页不再显示「开启文件读写功能」「使用主agent工作目录」「子Agent工作目录」，主Agent工作目录始终可编辑。关闭后，主 / 子 agent 各自都能单独开启文件读写功能并设置自己的工作目录。": "When enabled, the old behaviour returns: the main agent always has the file tools and sub-agents never do; the editor no longer shows \"Enable file read/write\", \"Use main agent working directory\" or \"Sub-agent working directory\", and the main agent working directory stays editable. When disabled, the main agent and every sub-agent can each enable the file tools and set their own working directory.",
   "显示浏览器接管说明弹窗": "Show the browser-takeover intro popup",
   "每次打开浏览器时，弹窗说明红色浮动按钮（停止/继续）的作用。关闭后不再弹出。": "Each time the browser is opened, show a popup explaining the red floating button (Stop/Continue). Turn off to suppress it.",
+  "显示浏览器暂停悬浮球": "Show browser pause floating ball",
+  "开启后，浏览器接管期间屏幕上会显示一个始终置顶的「暂停 / 继续」悬浮球（默认在右上角，可拖动；用于随时叫停 Agent 的浏览器操作）；关闭后不再显示，避免遮挡视线或在前台操作时误点到暂停。悬浮球本质是一个刹车：关闭它等于选择继续，因此关闭时会自动把所有会话切换为「继续」状态。默认开启。": "When on, an always-on-top \"Pause / Continue\" ball is shown on screen while the browser is taken over (top-right by default, draggable; it lets you stop the agent's browser actions at any time); when off it is hidden, so it neither blocks your view nor catches accidental clicks. The ball is a brake: hiding it means choosing to continue, so turning it off automatically switches every session back to \"Continue\". On by default.",
   "提示Agent开始接管浏览器": "Ask the agent to start taking over the browser",
   "打开浏览器": "Open browser",
   "浏览器已打开（当前只支持接管一个浏览器）": "Browser already open (only one browser can be taken over)",
@@ -5824,6 +5826,10 @@ async function openSettings() {
         <span class="sw-label">${t("显示浏览器接管说明弹窗")} <i class="info-icon">!<span class="tip">${t("每次打开浏览器时，弹窗说明红色浮动按钮（停止/继续）的作用。关闭后不再弹出。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="set_browser_popup" ${s.browser_takeover_intro_popup !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
+      <div class="switch-row">
+        <span class="sw-label">${t("显示浏览器暂停悬浮球")} <i class="info-icon">!<span class="tip">${t("开启后，浏览器接管期间屏幕上会显示一个始终置顶的「暂停 / 继续」悬浮球（默认在右上角，可拖动；用于随时叫停 Agent 的浏览器操作）；关闭后不再显示，避免遮挡视线或在前台操作时误点到暂停。悬浮球本质是一个刹车：关闭它等于选择继续，因此关闭时会自动把所有会话切换为「继续」状态。默认开启。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="set_stop_ball" ${s.show_browser_stop_ball !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
       <div class="settings-group">
         <div class="switch-row">
           <span class="sw-label">${t("默认总结百分比")} <i class="info-icon">!<span class="tip">${t("全量总结时，提示模型把历史压缩到的目标比例（占历史 token 的百分比）。默认与推荐 20%（即五分之一），数值越小越省 token。")}</span></i></span>
@@ -6043,6 +6049,7 @@ async function openSettings() {
         edit_all_message_types: mask.querySelector("#set_edit_types").checked,
         auto_scroll_on_send: mask.querySelector("#set_autoscroll").checked,
         browser_takeover_intro_popup: mask.querySelector("#set_browser_popup").checked,
+        show_browser_stop_ball: mask.querySelector("#set_stop_ball").checked,
         summary_token_percent: Math.min(100, Math.max(1, +mask.querySelector("#set_summary_pct").value || 20)),
         proactive_summary_custom_percent: mask.querySelector("#set_summary_custom").checked,
       });
@@ -13218,7 +13225,12 @@ async function renderChatView() {
     }
 
     function showIntroPopup() {
-      if (settings && settings.browser_takeover_intro_popup === false) return;
+      // settingsCache 是最近一次加载 / 保存的设置（saveSettings 会原地更新它），
+      // 比进会话时抓到的局部 settings 更新；两者都没有时按默认（弹出）处理。
+      const prefs = settingsCache || settings;
+      if (prefs && prefs.browser_takeover_intro_popup === false) return;
+      // 悬浮球被主界面开关关掉时，弹窗介绍的红色「停止 / 继续」按钮并不存在，不再弹。
+      if (prefs && prefs.show_browser_stop_ball === false) return;
       const mask = document.createElement("div");
       mask.className = "modal-mask";
       mask.innerHTML = `<div class="modal" data-modal-key="takeoverIntro"><h3>🌐 ${t("浏览器接管说明")}</h3><div class="modal-body">${esc(t("已在桌面显示一个始终置顶的「停止」悬浮按钮（无论切到哪个应用或页面都能看到）。红色表示 Agent 可以操作浏览器；点击它变成绿色「继续」，此时 Agent 的所有浏览器操作会被立即暂停，等待你的后续指示。可拖动它旁边的 ✥ 把手移动位置，再次点击可恢复。"))}</div><div class="modal-actions"><button class="btn primary" id="tkIntroOk">${t("知道了")}</button></div></div>`;

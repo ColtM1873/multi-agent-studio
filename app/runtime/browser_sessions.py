@@ -1441,6 +1441,23 @@ class BrowserSessionManager:
         session.paused = bool(paused)
         return session.paused
 
+    def resume_all(self) -> None:
+        """把所有会话切回「继续」状态，并清掉旧的全局暂停标志。
+
+        语义来自主界面菜单「显示浏览器暂停悬浮球」：悬浮球本质是一个**刹车**，
+        用户选择让刹车消失就等于选择继续。因此关闭该开关时必须调用这里，否则
+        会话会停在一个没有任何恢复入口的暂停态（悬浮球是唯一的暂停入口）。
+        """
+        for session in self.sessions():
+            session.paused = False
+        try:
+            # 兼容没有会话参数的单实例口径（旧调用方 / 旧前端）。
+            from app.runtime.browser_tools_wrap_up import set_paused
+
+            set_paused(False)
+        except Exception:  # noqa: BLE001
+            pass
+
     def is_current_paused(self) -> bool:
         key = _current_session_key.get()
         if key:

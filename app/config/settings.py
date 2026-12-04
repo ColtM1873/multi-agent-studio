@@ -261,6 +261,13 @@ class Settings(BaseModel):
     # 浏览器接管：每次打开浏览器时是否弹出说明弹窗（介绍红色浮动按钮的停止/继续作用）。
     # 纯前端展示，不参与图编译。默认开启。
     browser_takeover_intro_popup: bool = True
+    # 浏览器接管：主界面菜单「显示浏览器暂停悬浮球」总开关（默认开启）。
+    # 悬浮球是**后端拥有**的桌面置顶原生窗口（前端只同步状态），所以开关必须在后端执行：
+    # 关闭后由 ``FloatingStop.set_show_enabled(False)`` 让 provider 轮询拿不到会话，
+    # 窗口在下一轮自动 withdraw，且不再新起 Tk 线程。悬浮球本质是一个刹车——关闭
+    # 等于用户选择继续，因此关闭时还会调 ``BrowserSessionManager.resume_all()``
+    # 把所有会话切回「继续」（见 app/api/settings.py）。不参与图编译，无需 invalidate_all。
+    show_browser_stop_ball: bool = True
     # 浏览器接管：debug 模式。开启后，LLM 每次调用浏览器工具都会在程序根目录的
     # browser_takeover_debug_logs/ 下按小时落盘一份人类可读日志（原始 DOM /
     # 处理后的 DOM / LLM 输入 / 工具返回的 content）。工具调用时实时读取，

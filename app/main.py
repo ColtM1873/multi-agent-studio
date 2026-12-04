@@ -172,7 +172,11 @@ async def lifespan(_app: FastAPI):
     try:
         from app.runtime.floating_stop import FloatingStop
 
-        FloatingStop.instance().set_provider(browser_session_manager.floating_entries)
+        stop_ball = FloatingStop.instance()
+        stop_ball.set_provider(browser_session_manager.floating_entries)
+        # 主界面菜单「显示浏览器暂停悬浮球」（默认开启）：悬浮球是后端拥有的原生窗口，
+        # 开关值必须在后端生效，否则关闭后它仍会被 provider 轮询画出来。
+        stop_ball.set_show_enabled(load_settings(config_store._dir).show_browser_stop_ball)
     except Exception:  # noqa: BLE001
         logger.exception("初始化系统级暂停悬浮球失败")
     yield

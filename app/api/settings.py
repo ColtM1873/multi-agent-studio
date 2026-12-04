@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException
 
 from app.config.settings import Settings, load_settings, save_settings
@@ -10,6 +12,36 @@ from app.deps import chat_manager, config_store
 from app.services import pg_databases
 
 router = APIRouter(prefix="/api", tags=["settings"])
+
+logger = logging.getLogger(__name__)
+
+
+def _apply_stop_ball_visibility(show: bool) -> None:
+    """把「显示浏览器暂停悬浮球」开关落到后端原生窗口（ID91 / ID57）。
+
+    悬浮球是后端拥有的桌面置顶窗口，前端只同步状态；若只在界面上隐藏开关，
+    provider 每 500ms 一轮仍会把它画回来，因此**必须**在后端执行。
+    悬浮球只是附加 UI：这里失败不影响设置本身保存成功。
+
+    「关闭 = 全部切回继续」：悬浮球本质是一个刹车，用户选择让刹车消失就等于选择
+    继续，所以关闭时必须把所有会话从暂停态恢复——球是唯一的暂停入口，隐藏后若仍
+    保持暂停，会话会卡在一个没有恢复入口的状态。
+    """
+    try:
+        from app.runtime.floating_stop import FloatingStop
+
+        FloatingStop.instance().set_show_enabled(bool(show))
+    except Exception:  # noqa: BLE001
+        logger.exception("应用「显示浏览器暂停悬浮球」开关失败")
+        return
+    if show:
+        return
+    try:
+        from app.deps import browser_session_manager
+
+        browser_session_manager.resume_all()
+    except Exception:  # noqa: BLE001
+        logger.exception("关闭暂停悬浮球时恢复会话失败")
 
 
 @router.get("/settings")
@@ -102,6 +134,8 @@ async def put_settings(body: Settings):
         sync_store_database(config_store, new_store_db)
 
     save_settings(config_store._dir, body)
+    # 悬浮球是后端拥有的原生窗口：开关值必须在这里落实到 FloatingStop（见函数注释）。
+    _apply_stop_ball_visibility(body.show_browser_stop_ball)
     # 记忆吸附、默认总结百分比、记忆相似度门槛、PDF 表格提取在构建图时被闭包捕获，变更后需全量失效重建。
     # store 数据库改名也需要重建（已在上面的改名分支里先失效过一次）。
     # BID084：浏览器可交互元素的整合/英文渲染会改变 bind_tools 时注入的工具描述，同样需要重建图。

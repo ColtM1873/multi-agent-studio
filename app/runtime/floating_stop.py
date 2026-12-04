@@ -4,6 +4,8 @@
 * 多会话：纵向列表，每一行是独立会话，点击只切换该会话的暂停状态；
 * 数据由 ``BrowserSessionManager.floating_entries()`` 提供（Tk 线程只读快照）；
 * 浏览器关闭 / 会话验收且离开会话后，对应行自动消失；全部消失则窗口隐藏。
+* 主界面菜单的「显示浏览器暂停悬浮球」开关经 ``set_show_enabled()`` 落到这里：
+  关闭后 provider 一律读成空列表（窗口 withdraw、不再起 Tk 线程），重新开启时刷新回来。
 
 仍用 tkinter 在守护线程跑 mainloop，外部只投队列 / 读 provider，不在 Tk 线程做
 CDP 探测（provider 内部有 1 秒缓存）。
@@ -68,6 +70,10 @@ class FloatingStop:
         self._atexit_done = False
         self._provider: Optional[Callable[[], list[dict]]] = None
         self._manual_hidden = False
+        # 主界面菜单「显示浏览器暂停悬浮球」的总开关（settings.json
+        # ``show_browser_stop_ball``，默认开启）。False 时 provider 一律读成空列表，
+        # Tk 线程下一轮轮询就把窗口 withdraw 掉，并且不再新起线程。
+        self._show_enabled = True
         self._last_sig = None
 
     # ------------------------------------------------------------------ #
@@ -88,7 +94,60 @@ class FloatingStop:
         # 避免只用 CLI/纯后端时也起一个隐藏窗口。
         self._provider = provider
 
+    def is_show_enabled(self) -> bool:
+        return self._show_enabled
+
+    def set_show_enabled(self, enabled: bool) -> None:
+        """主界面菜单「显示浏览器暂停悬浮球」总开关（后端拥有窗口，故由后端执行）。
+
+        * 关闭：provider 立刻读成空列表，Tk 线程下一轮（≤500ms）withdraw 窗口；
+          线程本身保留（下次开启不必重建），只是不再显示。
+        * 开启：把已经存在的窗口刷新回来；若 Tk 线程还没起过但确实有会话要看，
+          在后台线程里补启动（``ensure_started`` 会等到 ``_started``，不能在事件循环
+          线程里同步调用）。
+        * 只改窗口可见性；「关闭 = 全部切回继续」这条语义由调用方执行
+          （``app/api/settings.py::_apply_stop_ball_visibility`` 会再调
+          ``BrowserSessionManager.resume_all()``）：悬浮球本质是一个刹车，用户选择
+          让刹车消失就等于选择继续，而球是唯一的暂停入口。
+        * 手动 ``hide()`` 留下的隐藏状态不受本开关影响。
+        """
+        enabled = bool(enabled)
+        if self._show_enabled == enabled:
+            return
+        self._show_enabled = enabled
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            # 「refresh」会在 drain 里把 _last_sig 清空，下一轮据 provider 重新绘制 /
+            # withdraw（provider 已按新开关返回空列表）。
+            self._last_sig = None
+            self._q.put(("refresh", None))
+            return
+        if enabled:
+            # provider 探测与 ensure_started（最多等 5s）都不能放在事件循环线程里。
+            threading.Thread(
+                target=self._start_if_needed, name="floating-stop-start", daemon=True
+            ).start()
+
+    def _start_if_needed(self) -> None:
+        """后台线程里补启动：确实有会话要看才起 Tk 线程，避免一个空隐藏窗口常驻。"""
+        if not self._show_enabled:
+            return
+        if not self._provider_has_entries():
+            return
+        self.ensure_started()
+
+    def _provider_has_entries(self) -> bool:
+        """判断「当前是否有会话需要显示」（provider 内部有缓存，代价很低）。"""
+        if self._provider is None:
+            return False
+        try:
+            return bool(self._provider() or [])
+        except Exception:  # noqa: BLE001
+            return False
+
     def ensure_started(self) -> None:
+        if not self._show_enabled:
+            return
         if not self.available():
             return
         self._ensure_thread()
@@ -102,6 +161,10 @@ class FloatingStop:
             self._pos_path = Path(pos_path)
         self._name = (name or "agent").strip() or "agent"
         self._manual_hidden = False
+        # 总开关关闭时保持「已记录位置/名称」但不建窗口；重新开启由 set_show_enabled
+        # 负责把窗口带回来。
+        if not self._show_enabled:
+            return
         self.ensure_started()
 
     def hide(self) -> None:
@@ -152,7 +215,7 @@ class FloatingStop:
             pass
 
     def _entries(self) -> list[dict]:
-        if self._manual_hidden:
+        if not self._show_enabled or self._manual_hidden:
             return []
         if self._provider is None:
             return []
