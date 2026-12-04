@@ -491,6 +491,72 @@ def _sleep(a: float, b: float) -> None:
     time.sleep(random.uniform(a, b))
 
 
+# 本组常量于BID112引入
+_UNSHIFTED_PUNCT = {
+    " ": ("Space", 32),
+    "-": ("Minus", 189),
+    "=": ("Equal", 187),
+    "[": ("BracketLeft", 219),
+    "]": ("BracketRight", 221),
+    "\\": ("Backslash", 220),
+    ";": ("Semicolon", 186),
+    "'": ("Quote", 222),
+    ",": ("Comma", 188),
+    ".": ("Period", 190),
+    "/": ("Slash", 191),
+    "`": ("Backquote", 192),
+}
+_SHIFTED_PUNCT = {
+    "!": ("Digit1", 49),
+    "@": ("Digit2", 50),
+    "#": ("Digit3", 51),
+    "$": ("Digit4", 52),
+    "%": ("Digit5", 53),
+    "^": ("Digit6", 54),
+    "&": ("Digit7", 55),
+    "*": ("Digit8", 56),
+    "(": ("Digit9", 57),
+    ")": ("Digit0", 48),
+    "_": ("Minus", 189),
+    "+": ("Equal", 187),
+    "{": ("BracketLeft", 219),
+    "}": ("BracketRight", 221),
+    "|": ("Backslash", 220),
+    ":": ("Semicolon", 186),
+    '"': ("Quote", 222),
+    "<": ("Comma", 188),
+    ">": ("Period", 190),
+    "?": ("Slash", 191),
+    "~": ("Backquote", 192),
+}
+
+
+# 本函数于BID112引入
+def _char_key_info(char: str) -> Optional[tuple[str, str, int, int]]:
+    """Return ``(key, code, windowsVirtualKeyCode, modifiers)`` for one ASCII char.
+
+    Returns ``None`` for characters with no simple physical key (CJK, emoji,
+    control chars): the caller then keeps the old minimal keyDown/keyUp shape.
+    ``modifiers=8`` means Shift, matching how Chrome reports symbols that need
+    the Shift key (``!`` / ``@`` / uppercase letters).
+    """
+    if len(char) != 1:
+        return None
+    if "0" <= char <= "9":
+        return (char, f"Digit{char}", ord(char), 0)
+    if "a" <= char <= "z":
+        return (char, f"Key{char.upper()}", ord(char.upper()), 0)
+    if "A" <= char <= "Z":
+        return (char, f"Key{char}", ord(char), 8)
+    info = _UNSHIFTED_PUNCT.get(char)
+    if info is not None:
+        return (char, info[0], info[1], 0)
+    info = _SHIFTED_PUNCT.get(char)
+    if info is not None:
+        return (char, info[0], info[1], 8)
+    return None
+
+
 class ActionExecutor:
     def __init__(self, client: CDPClient, session_id: str) -> None:
         self.client = client
@@ -1779,11 +1845,26 @@ class ActionExecutor:
     # keyboard helpers
     # ------------------------------------------------------------------ #
     def _type_char(self, char: str) -> None:
-        self._send_input(
-            "Input.dispatchKeyEvent",
-            {"type": "keyDown", "text": char, "unmodifiedText": char, "key": char},
-        )
-        self._send_input("Input.dispatchKeyEvent", {"type": "keyUp", "key": char})
+        # BID112：真键盘的 keydown 一定带 ``code`` / ``keyCode``（且 Shift 字符带
+        # 修饰键）；旧实现只给 ``text``，于是 ``keydown.code==""``、``keyCode==0``，
+        # 验证码/风控的键盘指纹能据此区分「合成输入」与真人。补全这三项后输入值
+        # 与事件序列不变（真机对照见 debug_folder/bid112_probe/probe_key.py）。
+        info = _char_key_info(char)  # BID112
+        down = {"type": "keyDown", "text": char, "unmodifiedText": char, "key": char}  # BID112
+        up = {"type": "keyUp", "key": char}  # BID112
+        if info is not None:  # BID112
+            key, code, vk, modifiers = info  # BID112
+            down.update(  # BID112
+                {"key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}  # BID112
+            )  # BID112
+            up.update(  # BID112
+                {"key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}  # BID112
+            )  # BID112
+            if modifiers:  # BID112
+                down["modifiers"] = modifiers  # BID112
+                up["modifiers"] = modifiers  # BID112
+        self._send_input("Input.dispatchKeyEvent", down)  # BID112
+        self._send_input("Input.dispatchKeyEvent", up)  # BID112
 
     def _insert_text(self, text: str) -> None:
         """Insert ``text`` in one shot, like a paste (``Input.insertText``).

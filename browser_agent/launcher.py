@@ -102,6 +102,11 @@ class BrowserLauncher:
             "--disable-backgrounding-occluded-windows",  # BID072
             "--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,"  # BID072
             "CalculateNativeWinOcclusion",  # BID072
+            # BID112：Chrome 158 实测只要带 ``--remote-debugging-port``，
+            # ``navigator.webdriver`` 就恒为 true（与 ``--enable-automation`` 等效），
+            # 大量站点的风控/验证码据此直接拒绝或判验证失败。关掉 Blink 的
+            # ``AutomationControlled`` 特性后实测恢复为 false，且不改其它指纹。
+            "--disable-blink-features=AutomationControlled",  # BID112
             "--disable-popup-blocking",
             "--disable-prompt-on-repost",
             "--disable-sync",
