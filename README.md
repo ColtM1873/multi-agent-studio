@@ -60,6 +60,8 @@ https://github.com/user-attachments/assets/b727b278-0151-4ca6-9cca-3de817366845
    - API Key：看你本地部署的方式，如果不需要 API Key，留空或者乱填一般都可以；
    - base_url：填到v1就行，比如 http://127.0.0.1:8888/v1（http://localhost:8888/v1）
 
+**如果觉得这个软件好用，欢迎给仓库点一个star，你的支持对我非常重要⭐**
+
 ## 版本迁移（升级到新版本）
 
 1. 下载最新版本release的源码（或者直接克隆库），解压后，点到有“setup.bat”那一层，全选，复制
