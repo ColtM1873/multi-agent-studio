@@ -312,6 +312,19 @@ class Settings(BaseModel):
     # 只影响下一次启动浏览器（Chrome 写 profile Preferences / Edge 写主题扩展），
     # 不参与图编译，无需 invalidate_all。
     browser_color_presets: list[BrowserColorPreset] = Field(default_factory=list)
+    # 会话页顶栏是否体现「浏览器字体主题色」：为 True 时，在会话名右侧显示一个
+    # 实心小圆点（颜色 = 该会话浏览器的 text_color，太亮时前端自动压暗）。
+    # 为 False（默认）时只保留会话名整块的浅底色 / 同色细描边（浏览器 border_color），
+    # 不显示圆点——圆点虽小，但紧挨内容区，默认不收着容易分散注意力。
+    # 纯前端展示开关，不参与图编译，无需 invalidate_all。
+    chat_browser_text_color_dot: bool = False
+    # 会话页顶栏左上角的会话名区域是否固定占顶栏水平宽度的比例（默认开启）。
+    # 开启后，该区域的宽度不随会话名长短变化：右侧按钮位置更稳定，浏览器底色块的
+    # 面积也保持一致（不会因为名称短而很淡、名称长而抢眼）；名称过长自动换行。
+    # 关闭时恢复「宽度跟随内容」的旧行为。纯前端展示开关，不参与图编译。
+    chat_fixed_name_width: bool = True
+    # 上面的固定占比取多少（相对顶栏内容宽度），默认 1/4。仅上一项开启时生效。
+    chat_fixed_name_width_fraction: float = 0.25
     # 工具调用结果显示设置（流式输出）：
     # full=True 展示完整结果；full=False 时按 max_lines / max_chars 截断（0 表示不限，
     # 两个上限都填则触发任意一个就截断）。单行 JSON 会先结构化再按上限截断。

@@ -383,6 +383,12 @@ const I18N_EN = {
   "正文字号增大": "Increase body font size",
   "进阶设置": "Advanced settings",
   "聊天界面": "Chat interface",
+  "会话界面体现浏览器字体主题色": "Show browser text theme color in the conversation view",
+  "开启后，会话页顶栏的会话名右侧会显示一个实心小圆点，颜色取该会话浏览器的「字体主题色」（太亮时自动压暗）。关闭时（默认）只保留会话名整块的浅底色与同色细描边（浏览器边框主色），不显示圆点。": "When enabled, a small solid dot appears to the right of the conversation name in the chat header, colored with that conversation's browser text theme color (automatically darkened when too bright). When disabled (default), only the tinted background and matching thin outline on the conversation name (the browser border color) remain, and the dot is hidden.",
+  "左上角会话名称固定占比": "Fixed-width conversation name area",
+  "开启后（默认），会话页左上角的会话名区域固定占顶栏水平宽度的一定比例，不随会话名称长短变化：右侧按钮的位置更稳定，浏览器底色块的面积也保持一致（不会因为名称短而很淡、名称长而抢眼）。名称太长时在区域内自动换行；🧵 图标始终单行并上下居中。": "When enabled (default), the conversation-name area in the top-left corner occupies a fixed share of the header's horizontal width instead of following the name length: the buttons on the right stay in stable positions, and the browser color block keeps the same visual weight (neither faint for short names nor dominant for long ones). Long names wrap inside the area; the 🧵 icon always stays on a single line and is vertically centered.",
+  "名称占比分数": "Name area width fraction",
+  "会话名区域占顶栏水平宽度的比例，默认四分之一。只在上面「左上角会话名称固定占比」开启时生效；比例越大，名称区域越宽、长名称越不容易换行。": "Share of the header's horizontal width taken by the conversation-name area, default one quarter. Only applies when \"Fixed-width conversation name area\" above is enabled; a larger share leaves more room and makes long names wrap less.",
   "消息列表可缩放": "Resizable message list",
   "渲染用户消息中的加粗记号": "Render bold markers in user messages",
   "开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。": "When enabled (default), **bold** markers in user messages are rendered as bold in the live echo, history view and message directory; other markdown (headings, lists, code, ...) is never rendered, so the layout stays tidy. Only the ** form is supported; __ is left as plain text to avoid mangling identifiers such as __init__.",
@@ -1009,6 +1015,7 @@ const I18N_EN = {
   "该 multi-agent 还有进行中或待验收的会话，暂时不能编辑、隐藏或删除": "This multi-agent still has an in-progress or unaccepted conversation and cannot be edited, hidden, or deleted yet.",
   "该 multi-agent 有会话正在进行": "A conversation of this multi-agent is in progress",
   "该会话的浏览器已打开（每个会话使用独立浏览器实例）": "This conversation's browser is open (each conversation uses an independent browser instance)",
+  "该会话的浏览器已打开；圆点颜色与「会话选择」页的浏览器标记一致（浅底=边框色，圆点=字体主题色）": "This conversation's browser is open; the dot color matches the browser marker on the conversation list (tint = border color, dot = text theme color)",
   "该会话正在运行或等待验收，暂时不能删除。请等它完成并验收后再删除。": "This conversation is running or awaiting acceptance and cannot be deleted yet. Please wait until it is completed and accepted.",
   /* ── 会话导出 / 导入 ─────────────────────────────────────────── */
   "开启导出对话功能": "Enable conversation export",
@@ -5228,6 +5235,8 @@ async function refreshSessions() {
     }
     updateSessionBall();
     syncAgentCardStates();
+    // 会话页顶栏的浏览器颜色标识跟着同一份快照刷新（浏览器开了/关了都会自动更新）。
+    syncChatBrowserIndicators();
     return sessionSnapshot;
   })();
   sessionsInFlight = task;
@@ -6757,6 +6766,19 @@ async function openAdvancedSettings() {
   const msgDrawerSubCenterInitial = msgDrawerSubCenterAuto
     ? s.msg_drawer_multiline === false
     : s.msg_drawer_sub_center;
+  // 「左上角会话名称固定占比」的分数选项：默认 1/4；值存浮点，界面显示分数与百分比。
+  const nameFracOptions = [
+    [0.2, "1/5 (20%)"],
+    [0.25, "1/4 (25%)"],
+    [1 / 3, "1/3 (33%)"],
+    [0.4, "2/5 (40%)"],
+    [0.5, "1/2 (50%)"],
+  ];
+  const nameFracSaved = parseFloat(s.chat_fixed_name_width_fraction);
+  const nameFracValue = Number.isFinite(nameFracSaved) ? nameFracSaved : 0.25;
+  const nameFracSelect = nameFracOptions
+    .map(([v, label]) => `<option value="${v}" ${Math.abs(v - nameFracValue) < 0.001 ? "selected" : ""}>${label}</option>`)
+    .join("");
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   // BID080：进阶设置新增「浏览器工具解析图片标签」开关（默认关闭）；模板字符串内不能写注释，故在此标注。
@@ -6833,6 +6855,18 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("聊天界面")}</div>
       <div class="switch-row">
+        <span class="sw-label">🎨 ${t("会话界面体现浏览器字体主题色")} <i class="info-icon">!<span class="tip">${t("开启后，会话页顶栏的会话名右侧会显示一个实心小圆点，颜色取该会话浏览器的「字体主题色」（太亮时自动压暗）。关闭时（默认）只保留会话名整块的浅底色与同色细描边（浏览器边框主色），不显示圆点。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_chat_browser_text_dot" ${s.chat_browser_text_color_dot ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row">
+        <span class="sw-label">📐 ${t("左上角会话名称固定占比")} <i class="info-icon">!<span class="tip">${t("开启后（默认），会话页左上角的会话名区域固定占顶栏水平宽度的一定比例，不随会话名称长短变化：右侧按钮的位置更稳定，浏览器底色块的面积也保持一致（不会因为名称短而很淡、名称长而抢眼）。名称太长时在区域内自动换行；🧵 图标始终单行并上下居中。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_chat_fixed_name_width" ${s.chat_fixed_name_width !== false ? "checked" : ""}><span class="track"></span></label>
+      </div>
+      <div class="switch-row" id="adv_chat_name_fraction_row" style="${s.chat_fixed_name_width !== false ? "" : "display:none;"}">
+        <span class="sw-label">📐 ${t("名称占比分数")} <i class="info-icon">!<span class="tip">${t("会话名区域占顶栏水平宽度的比例，默认四分之一。只在上面「左上角会话名称固定占比」开启时生效；比例越大，名称区域越宽、长名称越不容易换行。")}</span></i></span>
+        <span class="sw-inline"><select id="adv_chat_name_fraction">${nameFracSelect}</select></span>
+      </div>
+      <div class="switch-row">
         <span class="sw-label">🅱️ ${t("渲染用户消息中的加粗记号")} <i class="info-icon">!<span class="tip">${t("开启后（默认），流式回显、历史浏览与消息目录里的用户消息会把 **加粗** 记号渲染成粗体；标题、列表、代码等其它 markdown 一律不渲染，避免破坏界面整齐。只支持 ** 写法，__ 写法保留原文（避免误伤 __init__ 这类标识符）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_user_msg_bold" ${s.render_user_message_bold !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
@@ -6893,6 +6927,14 @@ async function openAdvancedSettings() {
   };
   mask.querySelector("#adv_thread_rename").addEventListener("change", syncRenameColorRow);
   syncRenameColorRow();
+  // 「名称占比分数」只在「左上角会话名称固定占比」开启时出现。
+  const syncNameFractionRow = () => {
+    const on = mask.querySelector("#adv_chat_fixed_name_width").checked;
+    const row = mask.querySelector("#adv_chat_name_fraction_row");
+    if (row) row.style.display = on ? "" : "none";
+  };
+  mask.querySelector("#adv_chat_fixed_name_width").addEventListener("change", syncNameFractionRow);
+  syncNameFractionRow();
   // 「消息目录小标题居中显示」：未显式设置过时，勾选状态跟随「多行显示」（多行开 → 左对齐，
   // 多行关 → 居中）；用户点了这个开关就变成显式值，保存时写 true/false 而不是 null。
   const subCenterBox = mask.querySelector("#adv_msg_drawer_sub_center");
@@ -6931,6 +6973,11 @@ async function openAdvancedSettings() {
         search_memory_threshold: clamp01(mask.querySelector("#adv_search_threshold").value, 0.5),
         attach_memory_threshold: clamp01(mask.querySelector("#adv_attach_threshold").value, 0.7),
         render_user_message_bold: mask.querySelector("#adv_user_msg_bold").checked,
+        // 会话页顶栏是否显示浏览器字体主题色圆点（默认关闭，只保留浅底色/描边）
+        chat_browser_text_color_dot: mask.querySelector("#adv_chat_browser_text_dot").checked,
+        // 会话名区域固定占比（默认开启）与占比分数（默认 1/4）
+        chat_fixed_name_width: mask.querySelector("#adv_chat_fixed_name_width").checked,
+        chat_fixed_name_width_fraction: parseFloat(mask.querySelector("#adv_chat_name_fraction").value) || 0.25,
         msg_drawer_resizable: mask.querySelector("#adv_msg_drawer_resize").checked,
         msg_drawer_multiline: mask.querySelector("#adv_msg_drawer_multiline").checked,
         msg_drawer_max_lines: clampInt(mask.querySelector("#adv_msg_drawer_lines").value, 1, 20, 3),
@@ -12550,6 +12597,73 @@ function openAttachPicker() {
   drawAgents();
 }
 
+/* ================= 会话页顶栏：当前会话 ↔ 浏览器颜色标识 =================
+   需求：多开浏览器（并行会话）时，会话选择页虽然已按浏览器颜色着色，但进入会话后
+   看不出「当前会话」和「哪个浏览器」对应。这里在顶栏会话名右侧放一个实心小圆点，
+   并给会话名整块加一层与「会话选择」页同源的浅底色和同色细描边：
+     · 浅底 / 描边 = 浏览器边框主色（border_color）
+     · 实心圆点 = 字体主题色（text_color，太亮时自动压暗）
+   颜色数据来自 /api/sessions 的 browsers（与列表页同一份 snapshot，2 秒轮询刷新），
+   所以浏览器打开/关闭、颜色变化都会自动同步；浏览器没打开时整块保持原样。 */
+function chatBrowserIndHTML(agentId, threadId) {
+  return `<span class="chat-browser-ind" data-agent-id="${esc(agentId)}" data-thread-id="${esc(threadId)}" role="img" style="display:none;"></span>`;
+}
+
+function syncChatBrowserIndicators() {
+  // 进阶设置「会话界面体现浏览器字体主题色」默认关闭：关闭时只保留会话名整块的
+  // 浅底色 / 同色细描边（border_color），不画右侧实心圆点（text_color）。
+  const showTextDot = !!(settingsCache && settingsCache.chat_browser_text_color_dot);
+  $$(".chat-browser-ind").forEach((ind) => {
+    const theme = browserThemeOf(ind.dataset.agentId || "", ind.dataset.threadId || "");
+    const host = ind.closest(".chat-head-session");
+    if (!theme) {
+      ind.style.display = "none";
+      ind.removeAttribute("title");
+      ind.removeAttribute("aria-label");
+      if (host) {
+        host.classList.remove("has-browser");
+        host.style.removeProperty("--cb-border");
+        host.style.removeProperty("--cb-accent");
+        host.style.removeProperty("--cb-tint");
+        host.style.removeProperty("--cb-frame");
+      }
+      return;
+    }
+    const border = browserColorNorm(theme.border_color, BROWSER_COLOR_DEFAULT.border_color);
+    // 与会话选择页完全同源：第二色太亮时先压暗，否则浅底上几乎看不见。
+    const accent = browserColorAccent(theme.text_color || border);
+    const label = t("该会话的浏览器已打开；圆点颜色与「会话选择」页的浏览器标记一致（浅底=边框色，圆点=字体主题色）");
+    ind.style.display = showTextDot ? "" : "none";
+    ind.style.setProperty("--cb-accent", accent);
+    ind.title = label;
+    ind.setAttribute("aria-label", label);
+    if (host) {
+      host.style.setProperty("--cb-border", border);
+      host.style.setProperty("--cb-accent", accent);
+      host.style.setProperty("--cb-tint", browserColorTint(border, 0.09));
+      host.style.setProperty("--cb-frame", browserColorTint(border, 0.55));
+      host.classList.add("has-browser");
+    }
+  });
+}
+
+function chatNameWidthFraction() {
+  const n = parseFloat(settingsCache && settingsCache.chat_fixed_name_width_fraction);
+  return Number.isFinite(n) ? Math.min(0.6, Math.max(0.1, n)) : 0.25;
+}
+
+// 进阶设置「左上角会话名称固定占比」：开启时给会话名整块加固定宽度（默认 1/4），
+// 长名称自动换行；关闭时恢复「宽度跟随内容」。旧设置缺字段时按默认开启处理。
+function applyChatNameWidthLayout() {
+  const fixed = !(settingsCache && settingsCache.chat_fixed_name_width === false);
+  const pct = (chatNameWidthFraction() * 100).toFixed(2) + "%";
+  $$(".chat-head-session").forEach((el) => {
+    el.classList.toggle("fixed-name", fixed);
+    if (fixed) el.style.setProperty("--chat-name-frac", pct);
+    else el.style.removeProperty("--chat-name-frac");
+  });
+}
+
 async function renderChatView() {
   // 编辑模式控制器在本视图加载完成后创建；返回按钮可能在这些 await 期间被点到，
   // 所以先声明为 null，所有使用处都做 editor && 判空（避免 TDZ）。
@@ -12668,9 +12782,9 @@ async function renderChatView() {
 
   view.innerHTML = `
     <div class="chat-head">
-      <div class="chat-head-left">
-        <span class="thread-name">🧵 ${esc(threadDisplayName(S.agentId, S.threadId))}</span>
-        <span class="muted">（${esc(S.agentName)}）</span>
+      <div class="chat-head-left chat-head-session">
+        <span class="thread-icon" aria-hidden="true">🧵</span>
+        <span class="thread-title"><span class="thread-name">${esc(threadDisplayName(S.agentId, S.threadId))}</span> <span class="thread-agent"><span class="muted">（${esc(S.agentName)}）</span>${chatBrowserIndHTML(S.agentId, S.threadId)}</span></span>
       </div>
       <div class="chat-head-right">
       <span class="status-indicator" id="statusInd"></span>
@@ -12753,6 +12867,9 @@ async function renderChatView() {
   const chatBody = $("#chatBody");
   const pinBtn = $("#pinBtn");
   const chatHeadLeftEl = $(".chat-head-left", view);
+  // 首帧就用缓存的设置画一次；之后由 /api/sessions 的 2 秒轮询继续同步浏览器配色。
+  applyChatNameWidthLayout();
+  syncChatBrowserIndicators();
 
   // 分屏相关（单会话时保持 null，不改变原有行为）
   let splitEl = null;
@@ -12852,9 +12969,9 @@ async function renderChatView() {
     refHead.dataset.side = "ref";
     const refAgentLabel = (refCfg && refCfg.name) || attachEntry.agentName || attachEntry.agentId;
     refHead.innerHTML = `
-      <div class="split-head-left">
-        <span class="thread-name">🧵 ${esc(threadDisplayName(attachEntry.agentId, attachEntry.threadId))}</span>
-        <span class="muted">（${esc(refAgentLabel)}）</span>
+      <div class="split-head-left chat-head-session">
+        <span class="thread-icon" aria-hidden="true">🧵</span>
+        <span class="thread-title"><span class="thread-name">${esc(threadDisplayName(attachEntry.agentId, attachEntry.threadId))}</span> <span class="thread-agent"><span class="muted">（${esc(refAgentLabel)}）</span>${chatBrowserIndHTML(attachEntry.agentId, attachEntry.threadId)}</span></span>
       </div>
       <div class="split-head-right">
         <span class="status-indicator" id="refStatusInd"></span>
@@ -12866,6 +12983,9 @@ async function renderChatView() {
     refHead.addEventListener("mouseover", () => { chatHoverSide = "ref"; });
     refHead.addEventListener("pointerdown", () => { chatHoverSide = "ref"; }, true);
     splitEl.appendChild(refHead);
+    // 参考列自己的浏览器颜色标识（与主列同源、各自按 (agent_id, thread_id) 取色）。
+    applyChatNameWidthLayout();
+    syncChatBrowserIndicators();
     refSubgraphSel = $("#refSubgraphSel");
 
     // 极窄列（2:8）下按钮组会横向溢出到会话名上：按实际列宽切换「上下两行」布局。
@@ -13006,6 +13126,9 @@ async function renderChatView() {
   applyReasoningZoom();
   let settings = null;
   try { settings = await getSettings(); } catch (e) {}
+  // 设置异步就绪后再同步一次：避免首帧时还不知道「圆点开关 / 名称固定占比」。
+  applyChatNameWidthLayout();
+  syncChatBrowserIndicators();
   // 「将本地PDF转换为md」「将本地md转换为HTML」两个按钮（都在「编辑会话常用prompt」
   // 左侧，PDF 按钮在 md 按钮左边）是否显示由系统设置决定；这里尽早显隐，避免等历史
   // 加载完才「跳出来」。

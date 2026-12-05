@@ -233,6 +233,82 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
   justify-content: flex-end; gap: 8px 12px; flex: 1 1 0; min-width: 0;
 }
 .chat-head .thread-name { font-weight: 700; font-size: 16px; }
+/* ── 会话页顶栏：当前会话 ↔ 浏览器的颜色标识 ────────────────────
+   与「会话选择」页同源配色：会话名整块加浅底（border_color 的 9% 透明度）+
+   一圈同色淡描边，右侧放一个实心小圆点（text_color，太亮时自动压暗）。
+   相比最初的双环方案整体更克制：外环交给底色/描边表达，不再抢内容区的注意力。
+   浏览器没打开时后端不下发配色，JS 会摘掉 .has-browser，外观与原来完全一致。
+   负 margin + 等量 padding 让文字位置不因这块背景而移动。 */
+.chat-head-session {
+  border-radius: 10px;
+  padding: 4px 10px;
+  margin-left: -10px;
+  transition: background .15s ease, box-shadow .15s ease;
+}
+/* 图标与文字块之间的间距固定 6px（单会话 / 分屏都覆盖各自默认的 12/10px）。 */
+.chat-head-left.chat-head-session,
+.split-head-left.chat-head-session { gap: 6px; }
+.chat-head-session.has-browser {
+  background: var(--cb-tint, transparent);
+  /* 用一圈 1px 的同色淡描边把会话名框起来（圆角上不会像左边条那样呈「括号」形）。 */
+  box-shadow: 0 0 0 1px var(--cb-frame, var(--cb-border, transparent));
+}
+.chat-browser-ind {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  /* 实心圆点；browserColorAccent() 已保证颜色亮度不超过 190，浅底上仍然可辨。 */
+  background: var(--cb-accent, var(--cb-border, var(--primary)));
+  display: inline-block;
+  cursor: default;
+}
+/* ── 会话名区域：图标固定单行 + 名称可换行 ─────────────────────
+   DOM：.thread-icon（🧵，独立 flex 子项，始终单行、上下居中）
+        .thread-title（inline 流：.thread-name + .thread-agent）
+        .thread-agent（（xxx multi-agent）+ 可选圆点，作为整体换行）
+   这样名称过长时只在名称内部换行；「（xxx multi-agent）」在装得下时保持单行，
+   装不下时整体移到下一行；只有它自己比整块还宽时才会硬换行。 */
+.chat-head-session .thread-icon { flex: 0 0 auto; line-height: 1; white-space: nowrap; }
+.chat-head .thread-icon { font-size: 16px; }
+.split-head .thread-icon { font-size: 15px; }
+.chat-head-session .thread-title { min-width: 0; }
+.chat-head-session .thread-agent { display: inline-block; max-width: 100%; }
+.chat-head-session .thread-agent .chat-browser-ind { vertical-align: middle; margin-left: 6px; }
+
+/* 进阶设置「左上角会话名称固定占比」开启时（默认）：整块固定占顶栏内容宽度的一定比例。
+   名称过长自动换行（CJK 按字、英文长词按 anywhere 硬断）；右侧按钮位置因此不随名称长短跳动。 */
+.chat-head-session.fixed-name {
+  flex: 0 0 var(--chat-name-frac, 25%);
+  width: var(--chat-name-frac, 25%);
+  max-width: var(--chat-name-frac, 25%);
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.chat-head-session.fixed-name .thread-title { flex: 1 1 auto; min-width: 0; }
+.chat-head-session.fixed-name .thread-name {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
+  overflow-wrap: anywhere;
+}
+.chat-head-session.fixed-name .thread-agent .muted {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
+  overflow-wrap: anywhere;
+}
+/* 极窄分屏列沿用原来的「会话名独占一行」布局：这里 25% 只剩几十像素，
+   名称会一行只能放一个字，反而更难读；窄列下整行宽度仍然对所有名称一致。 */
+.split-head.narrow .chat-head-session.fixed-name {
+  flex: 0 0 100%;
+  width: auto;
+  max-width: none;
+}
 .chat-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .history-pane { flex: 1; overflow: auto; padding: 18px 22px; position: relative; }
 .input-pane {
