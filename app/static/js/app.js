@@ -3568,7 +3568,13 @@ function renderUserMsgText(text, inlineOnly) {
   return body.replace(/\n/g, "<br>");
 }
 /* 后端历史渲染把用户消息输出成 <blockquote class="user-msg-quote">转义文本</blockquote>
-   （换行是 <br>）。这里把它还原成原文，再按上面的规则重新渲染公式；其它结构一律不动。 */
+   （换行是 <br>）。这里把它还原成原文，再按上面的规则重新渲染公式；其它结构一律不动。
+
+   ⚠ blockquote 里除了用户正文，还可能夹着**后端注入的真按钮**（是 HTML 片段，不是
+   用户输入）：记忆附着按钮在正文最前面（ID58），撤回按钮在正文最后面（ID133：`float:right`
+   必须放正文之后才落右下角）。它们必须在「反转义 → 重新 esc」之前先剥出来原样保留，
+   否则会和正文一起被 esc 成字面文本——界面上只剩一段 `<button …>↩</button>` 死文本、
+   没有可点的按钮（这就是 ID133/ID134 撤回图标的实际故障形态）。 */
 function unescapeUserQuoteHtml(html) {
   return String(html)
     .replace(/<br\s*\/?>/gi, "\n")
@@ -3588,13 +3594,18 @@ function applyUserMathToHistoryHtml(html) {
       let btn = "";
       const bm = /^<button\b[\s\S]*?<\/button>/.exec(body);
       if (bm) { btn = bm[0]; body = body.slice(bm[0].length); }
+      // 撤回按钮在 blockquote 内部最末尾，同样原样保留（只在真的有这个按钮时才剥，
+      // 用 class 精确匹配，避免误吃正文里可能出现的其它 button 片段）
+      let tail = "";
+      const tm = /(<button\b[^>]*\bclass="retract-btn"[^>]*>[\s\S]*?<\/button>)\s*$/.exec(body);
+      if (tm) { tail = tm[1]; body = body.slice(0, tm.index); }
       const raw = unescapeUserQuoteHtml(body);
       // 把原文挂到 blockquote 上：消息目录的「单条多行显示」要保留原始换行，
       // 而 data-summary 是为单行摘要折过行的，不能再还原。（换行写成 &#10;，
       // 属性值保持单行源码；浏览器 dataset 读出来仍是换行。）
       const openTag = open.slice(0, -1) + ` data-user-text="${esc(raw).replace(/\n/g, "&#10;")}">`;
-      if (!raw.trim() || !mathOn) return openTag + btn + body + close;
-      return openTag + btn + renderUserMsgText(raw) + close;
+      if (!raw.trim() || !mathOn) return openTag + btn + body + tail + close;
+      return openTag + btn + renderUserMsgText(raw) + tail + close;
     }
   );
 }
