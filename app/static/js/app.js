@@ -3923,14 +3923,22 @@ function pairScan(text, opts) {
     const nl = src.indexOf("\n", from);
     return nl === -1 || nl >= to;
   };
-  // 单个 $ 的启发式：同行情景 + 非空 + 有数学信号 或 定界符内侧无空白（压制 $5 and $10 这类货币误判）
+  // 单个 $ 的启发式：同行情景 + 非空 + 有数学信号 或 定界符内侧「左右对称、至多一个空格」。
+  // · 推荐写法是 `$x$`（内侧不留空格）；但用户明确要求容忍 `$ xxx $`（两侧各空一格）这种
+  //   手写习惯，此时要把两个 $ 也配对染色。texmath 的 dollars 规则要求首尾非空白，所以
+  //   这种写法本来就不会被渲染成公式、$ 会原样显示在正文里，配对着色认它不会改变渲染结果。
+  // · 货币 `$5 and $10` 的内侧留白不对称（左 0 格 / 右 1 格），仍然拒绝，避免误染色。
+  // · 只容忍一个空格（含制表符按 1 计），`$  x  $` 这类多空格写法不配——它对货币的
+  //   保护更弱，且不符合用户描述的「空一个空格」。
   const dollarCloseOk = (openPos, closePos) => {
     if (!sameLine(openPos, closePos)) return false;
     const inner = src.slice(openPos + 1, closePos);
     if (!inner.trim() || inner.length > 400) return false;
     if (inner.indexOf("$") !== -1) return false;
     if (/[\\^_{}=]/.test(inner)) return true;
-    return !/^\s/.test(inner) && !/\s$/.test(inner);
+    const leadPad = /^[ \t]*/.exec(inner)[0].length;
+    const trailPad = /[ \t]*$/.exec(inner)[0].length;
+    return leadPad === trailPad && leadPad <= 1;
   };
   // 「此刻是否在公式里」：栈里存在公式定界符帧（$ $$ \( \[）即为真。
   // 单竖线只在公式内启用，这是它和括号最大的区别——普通文本里的 | 太多、语义太杂。
@@ -4989,8 +4997,11 @@ function initChatWidthAdjust(opts) {
     inputPane.style.marginRight = "";
     const g = gutterEl();
     if (g) {
+      // 上下拉伸条（Split 的横向 gutter）只在水平方向跟随「左边界」，右端一律拉到
+      // 窗口最右边：输入栏右侧本来就占满窗口，若跟着右边界内缩，调整宽度后整条拉伸条
+      // 会只剩中间一小段能上下拖（用户明确要求延伸到最右边）。
       g.style.marginLeft = leftPx + "px";
-      g.style.marginRight = rightPx + "px";
+      g.style.marginRight = "";
     }
     layoutHandles();
   };
