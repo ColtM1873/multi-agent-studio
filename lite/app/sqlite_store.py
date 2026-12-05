@@ -338,16 +338,22 @@ async def get_thread_history_markdown(
 # ── 消息撤回（与 PG 版同语义，见 app/services/retract.py 的模块说明）──────
 
 
-async def retract_last_user_message(
-    agent_id: str, thread_id: str, *, expect_last_human_indice: int | None = None
+async def _scan_retract_plan(
+    agent_id: str, thread_id: str, expect_last_human_indice: int | None
 ) -> dict:
-    """撤回到最后一条用户消息之前：删掉边界之后的所有 checkpoint。
+    """只读地算出撤回方案（与 PG 版的 ``_plan_retract`` 同语义）。
 
-    SQLite saver 的 channel_values 就存在 ``checkpoints.checkpoint`` 这一列里（没有
-    PG 的 ``checkpoint_blobs`` 表），所以只要删 ``checkpoints`` 与 ``writes`` 两张表
-    里边界之后的行即可；边界算法与消息判定完全复用 PG 版的实现，保证两个后端同语义。
+    SQLite 只能按 SQL 列出 checkpoint id，所以「找边界」这一段是本后端自己的；
+    「要不要落成空状态」直接复用 PG 版的 `_decide_clear_to_empty` / `_is_prefix_of`，
+    保证两个后端判定永远一致。
     """
-    from app.services.retract import RetractError, _messages_of, _real_user_text, _same_message
+    from app.services.retract import (
+        RetractError,
+        _decide_clear_to_empty,
+        _messages_of,
+        _real_user_text,
+        _same_message,
+    )
 
     saver = await _ensure_saver(agent_id)
     latest = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
@@ -380,10 +386,9 @@ async def retract_last_user_message(
         "ORDER BY checkpoint_id DESC",
         (thread_id,),
     )
-    ids = [r[0] for r in rows]
     boundary: str | None = None
-    boundary_messages = 0
-    for checkpoint_id in ids:
+    boundary_tuple = None
+    for checkpoint_id in [r[0] for r in rows]:
         cp_tuple = await saver.aget_tuple(
             {"configurable": {"thread_id": thread_id, "checkpoint_id": checkpoint_id}}
         )
@@ -392,8 +397,65 @@ async def retract_last_user_message(
         msgs = _messages_of(cp_tuple)
         if not any(_same_message(m, target) for m in msgs):
             boundary = checkpoint_id
-            boundary_messages = len(msgs)
+            boundary_tuple = cp_tuple
             break
+
+    return {
+        "saver": saver,
+        "target": target,
+        "target_indice": target_indice,
+        "target_text": _real_user_text(target),
+        "latest_messages": len(messages),
+        "boundary": boundary,
+        "boundary_tuple": boundary_tuple,
+        "boundary_messages": len(_messages_of(boundary_tuple)),
+        "clear_to_empty": _decide_clear_to_empty(boundary_tuple, messages),
+        # boundary 为 None = 每个 checkpoint 都含这条消息 ⇒ 撤回会删掉全部 checkpoint
+        "deleted_all": boundary is None,
+    }
+
+
+async def preview_retract(
+    agent_id: str, thread_id: str, *, expect_last_human_indice: int | None = None
+) -> dict:
+    """只读预览（Lite SQLite 版）：这次撤回会不会清空当前所有消息。"""
+    plan = await _scan_retract_plan(agent_id, thread_id, expect_last_human_indice)
+    return {
+        "retracted_text": plan["target_text"][:200],
+        "last_human_indice": plan["target_indice"],
+        "latest_messages": plan["latest_messages"],
+        "cleared_to_empty": plan["clear_to_empty"],
+        "deleted_all": plan["deleted_all"],
+        "remaining_messages": (
+            0
+            if (plan["clear_to_empty"] or plan["deleted_all"])
+            else plan["boundary_messages"]
+        ),
+    }
+
+
+async def retract_last_user_message(
+    agent_id: str, thread_id: str, *, expect_last_human_indice: int | None = None
+) -> dict:
+    """撤回到最后一条用户消息之前：删掉边界之后的所有 checkpoint。
+
+    SQLite saver 的 channel_values 就存在 ``checkpoints.checkpoint`` 这一列里（没有
+    PG 的 ``checkpoint_blobs`` 表），所以只要删 ``checkpoints`` 与 ``writes`` 两张表
+    里边界之后的行即可；边界算法与消息判定完全复用 PG 版的实现，保证两个后端同语义。
+    """
+    from app.services.retract import (
+        RetractError,
+        _append_empty_checkpoint,
+        _messages_of,
+        _same_message,
+    )
+
+    plan = await _scan_retract_plan(agent_id, thread_id, expect_last_human_indice)
+    saver = plan["saver"]
+    target = plan["target"]
+    boundary = plan["boundary"]
+    boundary_tuple = plan["boundary_tuple"]
+    clear_to_empty = plan["clear_to_empty"]
 
     # 待删行数按「整条线程（所有 namespace）」统计：子图 checkpoint 与主图同表同
     # thread_id、同一时间序，边界之后的也要一起删。
@@ -446,15 +508,22 @@ async def retract_last_user_message(
 
     after = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
     after_messages = _messages_of(after)
+    cleared_checkpoint = None
+    if clear_to_empty:
+        # 复用 PG 版的公共实现：只用 checkpointer 的公开接口，SQLite 一样适用。
+        cleared_checkpoint = await _append_empty_checkpoint(saver, thread_id, boundary_tuple)
+        after = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
+        after_messages = _messages_of(after)
+    expected_messages = 0 if clear_to_empty else plan["boundary_messages"]
     verified = (not any(_same_message(m, target) for m in after_messages)) and (
-        len(after_messages) == boundary_messages
+        len(after_messages) == expected_messages
     )
     if not verified:
         logger.error(
             "撤回后校验未通过 (agent_id=%s, thread_id=%s): expected=%s got=%s",
             agent_id,
             thread_id,
-            boundary_messages,
+            expected_messages,
             len(after_messages),
         )
     return {
@@ -462,8 +531,10 @@ async def retract_last_user_message(
         "deleted_writes": int(deleted_writes),
         "deleted_blobs": 0,
         "deleted_all": boundary is None,
-        "retracted_text": _real_user_text(target)[:200],
+        "retracted_text": plan["target_text"][:200],
         "remaining_messages": len(after_messages),
+        "cleared_to_empty": bool(clear_to_empty),
+        "cleared_checkpoint_id": cleared_checkpoint,
         "verified": bool(verified),
     }
 
@@ -494,7 +565,7 @@ async def list_thread_namespaces(agent_id: str, thread_id: str) -> list[str]:
 
 
 async def export_thread_checkpoints(agent_id: str, thread_id: str) -> dict:
-    """导出会话：每个 namespace 的最新 checkpoint（与普通版格式完全一致）。"""
+    """导出会话：每个 namespace 的**全部 checkpoint**（与普通版格式完全一致）。"""
     from app.services import thread_transfer
 
     namespaces = await list_thread_namespaces(agent_id, thread_id)

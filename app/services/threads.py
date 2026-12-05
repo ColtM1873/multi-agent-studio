@@ -341,7 +341,11 @@ async def list_thread_namespaces(conn_string: str, thread_id: str) -> list[str]:
 
 
 async def export_thread_checkpoints(conn_string: str, thread_id: str) -> dict:
-    """把会话每个 namespace 的最新 checkpoint 序列化成可移植的 dict。"""
+    """把会话**每个 namespace 的全部 checkpoint**（完整历史）序列化成可移植的 dict。
+
+    不是只导最新一份：导入后的会话要能像原始库一样「撤回最后一条用户消息」，
+    必须带上整条 checkpoint 链（见 app/services/thread_transfer.py 的模块说明）。
+    """
     from app.services import thread_transfer
 
     namespaces = await list_thread_namespaces(conn_string, thread_id)
@@ -355,7 +359,10 @@ async def export_thread_checkpoints(conn_string: str, thread_id: str) -> dict:
 async def import_thread_checkpoints(
     conn_string: str, thread_id: str, payload: dict
 ) -> list[str]:
-    """把导出的会话数据写进 ``thread_id``（调用方保证该名字是新会话）。"""
+    """把导出的会话数据（完整 checkpoint 历史）写进 ``thread_id``。
+
+    调用方保证该名字是新会话；父子链与 pending writes 都会按 payload 还原。
+    """
     from app.services import thread_transfer
 
     async with AsyncPostgresSaver.from_conn_string(conn_string) as cp:

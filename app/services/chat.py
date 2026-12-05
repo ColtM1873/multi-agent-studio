@@ -319,6 +319,24 @@ class ChatManager:
         config = self.config_store.load(agent_id)
         return await threads_service.list_subgraph_nodes(config.checkpoint_conn_string, thread_id)
 
+    async def preview_retract(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        expect_last_human_indice: int | None = None,
+    ) -> dict:
+        """只读预览这次撤回的结果（退回上一轮 / 清空当前所有消息）。
+
+        前端弹确认框前先问它，好把「会清掉当前所有消息」这句写准；不写库、不建图。
+        """
+        config = self.config_store.load(agent_id)
+        return await retract_service.preview_retract(
+            config.checkpoint_conn_string,
+            thread_id,
+            expect_last_human_indice=expect_last_human_indice,
+        )
+
     async def retract_last_user_message(
         self,
         agent_id: str,

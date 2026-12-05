@@ -92,6 +92,15 @@ trimmed_summary_prompt = """
 总结完毕后除了历史总结本身和可选的最后的一到两轮会话，其余所有的历史会话记录都会被清除。
 """
 
+# 阶段性总结的提示语。它和 trimmed_summary_prompt / summary_prompt_prefix 一样，都是
+# 由**图自己**写进 messages 的 HumanMessage（不是用户输入）。消息撤回要靠这份清单判断
+# 「这条用户消息到底是不是真人发的」（见 app/services/retract.py）。
+period_summarization_prompt = (
+    "请对上一次阶段性总结以来所发生的所有新的对话内容进行一次新的阶段性总结。\n"
+    "回答中请用<对话内容阶段性总结>\n为开始（标志着总结开始），以\n</对话内容阶段性总结>为结束（标志总结结束）\n"
+    "\n##重要## 在本次回答中你不应当调用任何工具\n\n"
+)
+
 
 ReAct_system_prompt = """
 ## Reasoning Protocol

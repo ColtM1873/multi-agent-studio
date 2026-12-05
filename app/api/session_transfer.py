@@ -247,7 +247,7 @@ async def export_sessions(body: ExportBody):
         return {"canceled": True, "path": "", "encrypted": encrypt, "sessions": []}
     out_path = Path(_with_suffix(str(selected), suffix))
 
-    # 逐个会话取 checkpoint（只取每个 namespace 的最新 checkpoint）与可读副本
+    # 逐个会话取**完整 checkpoint 历史**（每个 namespace 的全部 checkpoint）与可读副本
     sessions: list[dict] = []
     skipped: list[str] = []
     for thread_id in dict.fromkeys(thread_ids):
@@ -269,6 +269,7 @@ async def export_sessions(body: ExportBody):
                 "thread_id": thread_id,
                 "name": thread_id,
                 "message_count": thread_transfer.count_messages(payload),
+                "checkpoint_count": thread_transfer.count_checkpoints(payload),
                 "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "payload": payload,
                 "conversation": conversation,
@@ -318,7 +319,11 @@ async def export_sessions(body: ExportBody):
         "size": len(blob),
         "skipped": skipped,
         "sessions": [
-            {"thread_id": s["thread_id"], "message_count": s["message_count"]}
+            {
+                "thread_id": s["thread_id"],
+                "message_count": s["message_count"],
+                "checkpoint_count": s["checkpoint_count"],
+            }
             for s in sessions
         ],
     }
@@ -466,6 +471,8 @@ async def import_plan(body: PlanBody):
                 "thread_id": s.get("thread_id") or "",
                 "name": s.get("name") or "",
                 "message_count": int(s.get("message_count") or 0),
+                # 完整 checkpoint 历史的条数（v1 旧文件没有这个字段 → 0）
+                "checkpoint_count": int(s.get("checkpoint_count") or 0),
                 "last_updated": s.get("last_updated") or "",
             }
             for s in sessions

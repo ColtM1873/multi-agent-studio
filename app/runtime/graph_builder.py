@@ -33,7 +33,7 @@ from app.runtime.prompts import (
     ReAct_system_prompt, summary_prompt_generator, 
     subagent_call_prompt, summary_prompt_prefix,trimmed_summary_prompt,
     browser_tools_debug_phrase_prompt,
-    user_choose_stop, solid_go_on_prompt,
+    user_choose_stop, solid_go_on_prompt, period_summarization_prompt,
 )
 from app.runtime.state_factory import make_main_state, make_sub_agent_state
 from app.services import snapshot as snapshot_service
@@ -931,11 +931,9 @@ async def build_world(
     async def period_summarization_prompt(state):
         return {
             "messages": [
-                HumanMessage(
-                    content="请对上一次阶段性总结以来所发生的所有新的对话内容进行一次新的阶段性总结。\n"
-                    + "回答中请用<对话内容阶段性总结>\n为开始（标志着总结开始），以\n</对话内容阶段性总结>为结束（标志总结结束）\n"
-                    + "\n##重要## 在本次回答中你不应当调用任何工具\n\n"
-                )
+                # 文案抽到 prompts.period_summarization_prompt：撤回要按这份清单判断
+                # 「这条 HumanMessage 是不是图自己写的」，两处必须同源。
+                HumanMessage(content=period_summarization_prompt)
             ]
         }
     async def proactive_summary_get_usage_count(state):

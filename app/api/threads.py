@@ -99,6 +99,33 @@ async def thread_history(agent_id: str, thread_id: str, retractable: bool = True
     return {"markdown": md}
 
 
+@router.get("/{thread_id}/retract/preview")
+async def preview_retract(
+    agent_id: str, thread_id: str, expect_last_human_indice: int | None = None
+):
+    """只读预览：这次撤回会「退回上一轮」还是「清空当前所有消息」。
+
+    前端点撤回图标时先调它，据此在确认框里补一句「会清掉当前的所有消息」——
+    因为落空判定要看边界 checkpoint 与当前历史的关系，只有后端算得出来。
+    不写库；真正撤回时后端会重新判定并再校验一次 ``expect_last_human_indice``。
+    """
+    _load(agent_id)
+    from app.deps import session_hub
+    from app.services.retract import RetractError
+
+    if session_hub.is_active(agent_id, thread_id):
+        raise HTTPException(
+            status_code=409,
+            detail="这个会话正在运行（回复进行中），请等它结束后再撤回。",
+        )
+    try:
+        return await chat_manager.preview_retract(
+            agent_id, thread_id, expect_last_human_indice=expect_last_human_indice
+        )
+    except RetractError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # 撤回是「读边界 → 删数据 → 校验」三步，两次点击并发进来会互相踩（第二次会把上一次
 # 刚变成“最后一条”的用户消息也撤掉）。这里按会话串行化，进程内足够（单实例应用）。
 _RETRACT_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}

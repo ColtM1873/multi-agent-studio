@@ -965,6 +965,9 @@ const I18N_EN = {
   "撤回失败": "Failed to withdraw",
   "已撤回这条消息及其之后的所有消息": "Withdrew this message and everything after it",
   "已撤回，但后端校验未通过，请检查历史是否正常（详见 logs/server.log）。": "Withdrawn, but the backend verification did not pass. Please check whether the history looks right (see logs/server.log).",
+  "已撤回：当前的所有消息已被清空（不会恢复被裁掉的旧对话）。": "Withdrawn: all current messages have been cleared (the trimmed-away earlier conversation is not restored).",
+  "已撤回：这个会话的历史已全部清空（不可恢复）。": "Withdrawn: this session's entire history has been cleared (cannot be undone).",
+  "注意：这次撤回会清掉当前的所有消息（不只是这条之后的），无法恢复。": "Note: this withdrawal will clear ALL messages in this session (not just the ones after this message). This cannot be undone.",
   "回复还在进行中，请等它结束再撤回。": "A reply is still in progress; wait until it finishes before withdrawing.",
   "namespace": "namespace",
   "唯一标识：同时用作 agent_id（配置文件名 configs/&lt;名称&gt;.json）与 checkpoint 数据库名。创建后不可更改；不能与其他 multi-agent 重名。": "Unique identity: used both as agent_id (config file configs/<name>.json) and as the checkpoint database name. Cannot be changed after creation; must be unique across multi-agents.",
@@ -8508,26 +8511,52 @@ async function retractLastUserMessage(btn) {
     return;
   }
   const pane = $("#historyPane");
-  const ans = await askConfirm(
-    t("撤回会删除这条用户消息及其之后的所有消息：AI 回复、子 agent 的回复与工具调用记录都会一并消失，子 agent 的对话上下文也会同步回退到这条消息之前。此操作不可恢复，是否确认撤回？"),
-    {
-      // 分屏时这条图标在主列：确认框也限制在主列内，不越过中间分隔线。
-      scopeEl: pane ? pane.closest(".split-pane-wrap") : null,
-      side: "main",
-      buttons: [
-        { v: "no", label: t("否") },
-        { v: "yes", label: t("确认撤回"), danger: true },
-      ],
-    }
-  );
-  if (ans !== "yes") return;
-
   const agentId = S.agentId, threadId = S.threadId;
   // 把「图标所在那条消息的下标」带上：后端会校验它仍然是最后一条用户消息，防止
   // 期间历史被别的窗口改过、结果撤掉了比用户预期更多的内容。
   const block = btn.closest(".user-msg-block");
   const rawIndice = block ? block.getAttribute("data-msg-indice") : null;
   const expect = rawIndice == null || rawIndice === "" ? null : Number(rawIndice);
+  const expectQs =
+    expect == null || !isFinite(expect)
+      ? ""
+      : `?expect_last_human_indice=${encodeURIComponent(expect)}`;
+
+  // 先只读预览这次撤回的结果。是否要额外提示「会清掉当前的所有消息」，只看预览里
+  // 「撤回后还剩几条消息」——见下面的判定。
+  let preview = null;
+  try {
+    preview = await api(
+      `/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/retract/preview${expectQs}`
+    );
+  } catch (err) {
+    preview = null; // 预览失败不影响撤回本身，退回通用文案
+  }
+
+  let promptText = t(
+    "撤回会删除这条用户消息及其之后的所有消息：AI 回复、子 agent 的回复与工具调用记录都会一并消失，子 agent 的对话上下文也会同步回退到这条消息之前。此操作不可恢复，是否确认撤回？"
+  );
+  // 判定标准只看「撤回后还剩几条消息」：剩 0 条就说明当前的所有消息都会没，
+  // 必须明确告知。它一次覆盖三种成因：
+  //   · 正常会话撤回第一条消息 → 退到初始的空快照，消息全没了；
+  //   · cleared_to_empty → 边界与当前历史之间有过批量裁剪，落成一条空消息链；
+  //   · deleted_all → 每个 checkpoint 都含这条消息，整个会话的 checkpoint 全删。
+  if (preview && Number(preview.remaining_messages) === 0) {
+    promptText +=
+      "\n\n" +
+      t("注意：这次撤回会清掉当前的所有消息（不只是这条之后的），无法恢复。");
+  }
+  const ans = await askConfirm(promptText, {
+    // 分屏时这条图标在主列：确认框也限制在主列内，不越过中间分隔线。
+    scopeEl: pane ? pane.closest(".split-pane-wrap") : null,
+    side: "main",
+    buttons: [
+      { v: "no", label: t("否") },
+      { v: "yes", label: t("确认撤回"), danger: true },
+    ],
+  });
+  if (ans !== "yes") return;
+
   let result = null;
   try {
     result = await api(
@@ -8554,6 +8583,13 @@ async function retractLastUserMessage(btn) {
   refreshSessions();
   if (result && result.verified === false) {
     toast(t("已撤回，但后端校验未通过，请检查历史是否正常（详见 logs/server.log）。"), true);
+  } else if (result && result.deleted_all) {
+    // 整条线程的 checkpoint 全删了（最早那条用户消息 / v1 导入的薄会话）：
+    // 会话历史已经一条不剩，不能再用「删除这条及其之后」的说法。
+    toast(t("已撤回：这个会话的历史已全部清空（不可恢复）。"));
+  } else if (result && result.cleared_to_empty) {
+    // 落空判定生效：后端没有停在边界那份上，而是补了一份空 checkpoint，历史被彻底清空。
+    toast(t("已撤回：当前的所有消息已被清空（不会恢复被裁掉的旧对话）。"));
   } else {
     toast(t("已撤回这条消息及其之后的所有消息"));
   }

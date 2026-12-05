@@ -91,6 +91,22 @@ class LiteChatManager(ChatManager):
             agent_id, thread_id, retractable=retractable
         )
 
+    async def preview_retract(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        expect_last_human_indice: int | None = None,
+    ) -> dict:
+        if self._use_sqlite():
+            return await sqlite_store.preview_retract(
+                agent_id, thread_id,
+                expect_last_human_indice=expect_last_human_indice,
+            )
+        return await super().preview_retract(
+            agent_id, thread_id, expect_last_human_indice=expect_last_human_indice
+        )
+
     async def retract_last_user_message(
         self,
         agent_id: str,
