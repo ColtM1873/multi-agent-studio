@@ -79,13 +79,33 @@ class LiteChatManager(ChatManager):
             return
         await super().delete_thread(agent_id, thread_id)
 
-    async def thread_history(self, agent_id: str, thread_id: str) -> str | None:
+    async def thread_history(
+        self, agent_id: str, thread_id: str, *, retractable: bool = True
+    ) -> str | None:
         if self._use_sqlite():
             settings = _load_history_settings(self.config_store._dir)
             return await sqlite_store.get_thread_history_markdown(
-                agent_id, thread_id, **settings
+                agent_id, thread_id, retractable=retractable, **settings
             )
-        return await super().thread_history(agent_id, thread_id)
+        return await super().thread_history(
+            agent_id, thread_id, retractable=retractable
+        )
+
+    async def retract_last_user_message(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        expect_last_human_indice: int | None = None,
+    ) -> dict:
+        if self._use_sqlite():
+            return await sqlite_store.retract_last_user_message(
+                agent_id, thread_id,
+                expect_last_human_indice=expect_last_human_indice,
+            )
+        return await super().retract_last_user_message(
+            agent_id, thread_id, expect_last_human_indice=expect_last_human_indice
+        )
 
     async def thread_subgraphs(self, agent_id: str, thread_id: str) -> list[dict]:
         if self._use_sqlite():

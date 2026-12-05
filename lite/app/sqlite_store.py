@@ -326,13 +326,146 @@ async def get_history_token_usage(
 
 
 async def get_thread_history_markdown(
-    agent_id: str, thread_id: str, **settings
+    agent_id: str, thread_id: str, *, retractable: bool = True, **settings
 ) -> str | None:
     saver = await _ensure_saver(agent_id)
     t = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
     if not t:
         return None
-    return render_checkpoint_to_markdown_string(t, **settings)
+    return render_checkpoint_to_markdown_string(t, retractable=retractable, **settings)
+
+
+# ── 消息撤回（与 PG 版同语义，见 app/services/retract.py 的模块说明）──────
+
+
+async def retract_last_user_message(
+    agent_id: str, thread_id: str, *, expect_last_human_indice: int | None = None
+) -> dict:
+    """撤回到最后一条用户消息之前：删掉边界之后的所有 checkpoint。
+
+    SQLite saver 的 channel_values 就存在 ``checkpoints.checkpoint`` 这一列里（没有
+    PG 的 ``checkpoint_blobs`` 表），所以只要删 ``checkpoints`` 与 ``writes`` 两张表
+    里边界之后的行即可；边界算法与消息判定完全复用 PG 版的实现，保证两个后端同语义。
+    """
+    from app.services.retract import RetractError, _messages_of, _real_user_text, _same_message
+
+    saver = await _ensure_saver(agent_id)
+    latest = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
+    if not latest:
+        raise RetractError("这个会话还没有任何消息，没有可撤回的内容。")
+
+    messages = _messages_of(latest)
+    target = None
+    target_indice = -1
+    for index in range(len(messages) - 1, -1, -1):
+        if type(messages[index]).__name__ == "HumanMessage":
+            target = messages[index]
+            target_indice = index
+            break
+    if target is None:
+        raise RetractError("这个会话里没有用户消息，没有可撤回的内容。")
+    if (
+        expect_last_human_indice is not None
+        and int(expect_last_human_indice) != target_indice
+    ):
+        raise RetractError(
+            "历史已经发生变化（可能刚有新消息写进来），为避免撤错内容，"
+            "本次撤回已取消。请刷新会话后重新点击撤回。"
+        )
+
+    rows = await _fetchall(
+        saver,
+        "SELECT checkpoint_id FROM checkpoints "
+        "WHERE thread_id = ? AND checkpoint_ns = '' "
+        "ORDER BY checkpoint_id DESC",
+        (thread_id,),
+    )
+    ids = [r[0] for r in rows]
+    boundary: str | None = None
+    boundary_messages = 0
+    for checkpoint_id in ids:
+        cp_tuple = await saver.aget_tuple(
+            {"configurable": {"thread_id": thread_id, "checkpoint_id": checkpoint_id}}
+        )
+        if cp_tuple is None:
+            continue
+        msgs = _messages_of(cp_tuple)
+        if not any(_same_message(m, target) for m in msgs):
+            boundary = checkpoint_id
+            boundary_messages = len(msgs)
+            break
+
+    # 待删行数按「整条线程（所有 namespace）」统计：子图 checkpoint 与主图同表同
+    # thread_id、同一时间序，边界之后的也要一起删。
+    if boundary is None:
+        rows_all = await _fetchall(
+            saver, "SELECT checkpoint_id FROM checkpoints WHERE thread_id = ?", (thread_id,)
+        )
+    else:
+        rows_all = await _fetchall(
+            saver,
+            "SELECT checkpoint_id FROM checkpoints "
+            "WHERE thread_id = ? AND checkpoint_id > ?",
+            (thread_id, boundary),
+        )
+    doomed = [r[0] for r in rows_all]
+
+    async with saver.lock:
+        try:
+            if boundary is None:
+                cur = await saver.conn.execute(
+                    "DELETE FROM writes WHERE thread_id = ?", (thread_id,)
+                )
+            else:
+                cur = await saver.conn.execute(
+                    "DELETE FROM writes WHERE thread_id = ? AND checkpoint_id > ?",
+                    (thread_id, boundary),
+                )
+            deleted_writes = cur.rowcount
+            await cur.close()
+            if boundary is None:
+                cur = await saver.conn.execute(
+                    "DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,)
+                )
+            else:
+                cur = await saver.conn.execute(
+                    "DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_id > ?",
+                    (thread_id, boundary),
+                )
+            deleted_checkpoints = cur.rowcount
+            await cur.close()
+            if deleted_checkpoints != len(doomed):
+                await saver.conn.rollback()
+                raise RetractError("撤回过程中检测到并发写入，已回滚，未删除任何数据。")
+            await saver.conn.commit()
+        except RetractError:
+            raise
+        except Exception:
+            await saver.conn.rollback()
+            raise
+
+    after = await saver.aget_tuple({"configurable": {"thread_id": thread_id}})
+    after_messages = _messages_of(after)
+    verified = (not any(_same_message(m, target) for m in after_messages)) and (
+        len(after_messages) == boundary_messages
+    )
+    if not verified:
+        logger.error(
+            "撤回后校验未通过 (agent_id=%s, thread_id=%s): expected=%s got=%s",
+            agent_id,
+            thread_id,
+            boundary_messages,
+            len(after_messages),
+        )
+    return {
+        "deleted_checkpoints": int(deleted_checkpoints),
+        "deleted_writes": int(deleted_writes),
+        "deleted_blobs": 0,
+        "deleted_all": boundary is None,
+        "retracted_text": _real_user_text(target)[:200],
+        "remaining_messages": len(after_messages),
+        "verified": bool(verified),
+    }
 
 
 async def get_subgraph_history_by_node(

@@ -67,6 +67,7 @@ def render_checkpoint_to_markdown_string(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    retractable: bool = False,
 ) -> str:
     buf = io.StringIO()
     render_checkpoint_to_markdown(
@@ -84,6 +85,7 @@ def render_checkpoint_to_markdown_string(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        retractable=retractable,
     )
     return buf.getvalue()
 
@@ -104,6 +106,7 @@ def render_checkpoint_to_markdown(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    retractable: bool = False,
 ):
     w = md_file.write
     labels = _normalize_labels(labels)
@@ -157,6 +160,7 @@ def render_checkpoint_to_markdown(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        retractable=retractable,
     )
 
 
@@ -175,12 +179,25 @@ def render_messages(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    retractable: bool = False,
 ):
-    """渲染一个消息列表（供单 checkpoint 与聚合子图历史复用）。"""
+    """渲染一个消息列表（供单 checkpoint 与聚合子图历史复用）。
+
+    ``retractable``：是否在**最后一条用户消息**上画「撤回」图标。只有对话页的主会话
+    历史（``threads.get_thread_history_markdown``）传 True；子图历史、快照、会话导出
+    都保持 False——撤回是「整条会话」的操作，在只读视图里没有意义。
+    """
     w = md_file.write
     labels = _normalize_labels(labels)
     if title:
         w(f"## {title}\n\n")
+
+    last_human_indice = -1
+    if retractable:
+        for i in range(len(messages) - 1, -1, -1):
+            if type(messages[i]).__name__ == "HumanMessage":
+                last_human_indice = i
+                break
 
     counts = {"HumanMessage": 0, "AIMessage": 0, "ToolMessage": 0, "SystemMessage": 0}
     human_index = 0
@@ -188,7 +205,14 @@ def render_messages(
         msg_type = type(msg).__name__
         counts[msg_type] = counts.get(msg_type, 0) + 1
         if msg_type == "HumanMessage":
-            _render_human(msg, w, human_index, msg_indice, labels)
+            _render_human(
+                msg,
+                w,
+                human_index,
+                msg_indice,
+                labels,
+                retractable=(msg_indice == last_human_indice),
+            )
             human_index += 1
         elif msg_type == "AIMessage":
             _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded, tool_call_expanded, export_html, msg_indice, labels)
@@ -241,6 +265,7 @@ def render_messages_to_markdown_string(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    retractable: bool = False,
 ) -> str:
     buf = io.StringIO()
     render_messages(
@@ -257,6 +282,7 @@ def render_messages_to_markdown_string(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        retractable=retractable,
     )
     return buf.getvalue()
 
@@ -282,7 +308,9 @@ def _extract_user_summary(content: str) -> str:
     return _split_user_content(content)[0].strip()
 
 
-def _render_human(msg, w, idx: int, msg_indice: int, labels: dict):
+def _render_human(
+    msg, w, idx: int, msg_indice: int, labels: dict, retractable: bool = False
+):
     content = str(msg.content)
     real_text, memory = _split_user_content(content)
     escaped = _escape_html(real_text).replace("\n", "<br>")
@@ -293,6 +321,16 @@ def _render_human(msg, w, idx: int, msg_indice: int, labels: dict):
         f'<div class="user-msg-head">{_escape_html(labels["user_icon"])} '
         f'<strong>{_escape_html(labels["user_name"])}</strong></div>\n'
     )
+    # 撤回按钮：只画在**整段历史的最后一条用户消息**上（由 render_messages 传入）。
+    # 放在引用块内容**之后**并用 float:right，落在消息框右下角；点击由前端全局事件
+    # 委托处理（.retract-btn），历史反复重渲染也不会丢事件。
+    retract_html = ""
+    if retractable:
+        retract_html = (
+            '<button type="button" class="retract-btn"'
+            ' title="撤回这条消息及其之后的所有消息（含子 agent 的回复，不可恢复）"'
+            ' aria-label="撤回这条消息及其之后的所有消息">↩</button>'
+        )
     if memory.strip():
         # 记忆附着默认不显示，只在用户消息框最右侧放一个按钮，点击才展开本次附着的记忆。
         mem_html = _escape_html(memory.strip()).replace("\r\n", "\n").replace("\n", "<br>")
@@ -300,11 +338,12 @@ def _render_human(msg, w, idx: int, msg_indice: int, labels: dict):
             f'<blockquote class="user-msg-quote has-mem">'
             f'<button type="button" class="mem-attach-btn" title="查看本条消息自动附着的记忆">🔖 记忆附着</button>'
             f'{escaped}'
+            f'{retract_html}'
             f'</blockquote>\n'
         )
         w(f'<div class="mem-attach-panel" hidden>{mem_html}</div>\n')
     else:
-        w(f'<blockquote class="user-msg-quote">{escaped}</blockquote>\n')
+        w(f'<blockquote class="user-msg-quote">{escaped}{retract_html}</blockquote>\n')
     w("</div>\n")
 
 

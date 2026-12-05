@@ -825,6 +825,14 @@ html.pair-bold-input .edit-highlight .pair-sym {
 .mem-attach-btn:hover { background: #bfdbfe; }
 .mem-attach-btn:active { background: #93c5fd; border-color: #60a5fa; color: #1e3a8a; }
 .mem-attach-btn.on { background: #93c5fd; border-color: #60a5fa; color: #1e3a8a; box-shadow: inset 0 1px 3px rgba(0,0,0,.18); }
+/* 撤回图标（只画在整段历史最后一条用户消息上，见 history_render._render_human）。
+   float:right 必须放在正文**之后**——这样浮动盒落在正文最后一行右侧，也就是消息框的
+   右下角；放在正文前会跑到右上角（与 .mem-attach-btn 的规则相反）。
+   平时半透明，鼠标移到这条消息上才完全显形，避免遮挡阅读。 */
+.retract-btn { float: right; margin: 2px 0 0 10px; padding: 0 6px; min-width: 24px; height: 22px; font-size: 13px; line-height: 20px; text-align: center; border: 1px solid #93c5fd; border-radius: 6px; background: #dbeafe; color: #1d4ed8; cursor: pointer; font-family: inherit; opacity: .45; transition: opacity .15s, background .15s; }
+.user-msg-block:hover .retract-btn { opacity: 1; }
+.retract-btn:hover { background: #bfdbfe; }
+.retract-btn:active { background: #93c5fd; border-color: #60a5fa; color: #1e3a8a; }
 .mem-attach-panel { margin: 6px 0 0; padding: 8px 14px; border-left: 3px solid #c7d2fe; background: #eef2ff; border-radius: 0 8px 8px 0; font-size: 13px; color: var(--text); line-height: 1.6; white-space: pre-wrap; }
 .mem-attach-panel[hidden] { display: none; }
 

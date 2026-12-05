@@ -302,6 +302,30 @@ class SessionHub:
             if rec.status in ACTIVE_STATUSES or (rec.status == "completed" and not rec.accepted)
         ]
 
+    def is_active(self, agent_id: str, thread_id: str) -> bool:
+        """该会话是否**正在运行**（starting / running / stopping / waiting）。
+
+        与 ``is_pending`` 的区别：pending 还包含「已完成待验收」。撤回只关心前者——
+        删 checkpoint 期间绝不能有 run 在写同一张表。
+        """
+        rec = self._records.get((agent_id, thread_id))
+        return bool(rec is not None and rec.status in ACTIVE_STATUSES)
+
+    def discard_history_cache(self, agent_id: str, thread_id: str) -> None:
+        """撤回后丢弃该会话缓存的「本轮开始前历史基线」与事件日志。
+
+        不作废的话：页面刷新后 attach 会带着撤回前的 ``history_markdown`` 快照，
+        前端会把它当基线重新填进 DOM（``_run_state(snapshot=True)`` 在 status 非
+        idle 时会带上它），刚删掉的内容就又“回来”了。
+        """
+        rec = self._records.get((agent_id, thread_id))
+        if rec is None:
+            return
+        rec.history_markdown = ""
+        if rec.status not in ACTIVE_STATUSES:
+            rec.events = []
+            rec.seq = 0
+
     async def snapshot_pending(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """给 HTTP 轮询用的线程安全快照（与 run 的写操作同锁）。"""
         async with self._lock:

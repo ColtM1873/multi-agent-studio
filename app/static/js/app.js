@@ -960,6 +960,12 @@ const I18N_EN = {
   "删除全部历史消息失败，失败原因：": "Failed to delete all history messages. Reason: ",
   "操作未完成，请重试。": "The operation did not complete. Please retry.",
   "连接已断开，操作未完成。": "Connection closed; the operation did not complete.",
+  "撤回会删除这条用户消息及其之后的所有消息：AI 回复、子 agent 的回复与工具调用记录都会一并消失，子 agent 的对话上下文也会同步回退到这条消息之前。此操作不可恢复，是否确认撤回？": "Withdrawing deletes this user message and everything after it: AI replies, sub-agent replies and tool-call records all disappear, and sub-agent conversation context is rolled back to before this message as well. This cannot be undone. Withdraw anyway?",
+  "确认撤回": "Withdraw",
+  "撤回失败": "Failed to withdraw",
+  "已撤回这条消息及其之后的所有消息": "Withdrew this message and everything after it",
+  "已撤回，但后端校验未通过，请检查历史是否正常（详见 logs/server.log）。": "Withdrawn, but the backend verification did not pass. Please check whether the history looks right (see logs/server.log).",
+  "回复还在进行中，请等它结束再撤回。": "A reply is still in progress; wait until it finishes before withdrawing.",
   "namespace": "namespace",
   "唯一标识：同时用作 agent_id（配置文件名 configs/&lt;名称&gt;.json）与 checkpoint 数据库名。创建后不可更改；不能与其他 multi-agent 重名。": "Unique identity: used both as agent_id (config file configs/<name>.json) and as the checkpoint database name. Cannot be changed after creation; must be unique across multi-agents.",
   "该 multi-agent 的内部标识（agent_id / checkpoint 数据库）仍与名称不一致：程序下次启动会自动改名；如果一直不变，请查看 logs/server.log 或 configs/identity_migration.json。": "This multi-agent's internal identifiers (agent_id / checkpoint database) still differ from its name. The app will try to rename them on the next start; if this persists, check logs/server.log or configs/identity_migration.json.",
@@ -8478,6 +8484,112 @@ document.addEventListener("click", (e) => {
   showContentModal(`📄 ${t("工具结果 content")}`, `<pre class="tool-content-pre">${esc(text)}</pre>`);
 });
 
+/* ================= 消息撤回（只出现在最后一条用户消息的右下角）=================
+   图标由后端 history_render 画在「整段历史最后一条 HumanMessage」上（子图历史 / 快照 /
+   会话导出都不画，参考列由 history 接口的 ?retractable=0 关掉），点击走事件委托：
+   历史在切视图 / 运行结束 / 撤回后都会被重渲染，逐节点绑 onclick 会丢。
+   确认后调 POST /retract：后端按 checkpoint 序列从新到旧找到「第一个不包含这条
+   HumanMessage 的 checkpoint」，把它之后的所有 checkpoint（含子 agent 的 namespace）
+   从数据库真删除，然后前端原地重拉 /history。 */
+document.addEventListener("click", async (e) => {
+  const btn = e.target && e.target.closest && e.target.closest(".retract-btn");
+  if (!btn) return;
+  e.preventDefault();
+  await retractLastUserMessage(btn);
+});
+
+async function retractLastUserMessage(btn) {
+  if (S.view !== "chat" || !S.agentId || !S.threadId) return;
+  // 只认主会话列里的图标：参考列 / 别处万一残留了按钮，也绝不能拿主会话的 id 去撤回。
+  if (!btn || !btn.closest || !btn.closest("#historyMd")) return;
+  const stream = activeSessionStream;
+  if (stream && stream.isBusy()) {
+    toast(t("回复还在进行中，请等它结束再撤回。"), true);
+    return;
+  }
+  const pane = $("#historyPane");
+  const ans = await askConfirm(
+    t("撤回会删除这条用户消息及其之后的所有消息：AI 回复、子 agent 的回复与工具调用记录都会一并消失，子 agent 的对话上下文也会同步回退到这条消息之前。此操作不可恢复，是否确认撤回？"),
+    {
+      // 分屏时这条图标在主列：确认框也限制在主列内，不越过中间分隔线。
+      scopeEl: pane ? pane.closest(".split-pane-wrap") : null,
+      side: "main",
+      buttons: [
+        { v: "no", label: t("否") },
+        { v: "yes", label: t("确认撤回"), danger: true },
+      ],
+    }
+  );
+  if (ans !== "yes") return;
+
+  const agentId = S.agentId, threadId = S.threadId;
+  // 把「图标所在那条消息的下标」带上：后端会校验它仍然是最后一条用户消息，防止
+  // 期间历史被别的窗口改过、结果撤掉了比用户预期更多的内容。
+  const block = btn.closest(".user-msg-block");
+  const rawIndice = block ? block.getAttribute("data-msg-indice") : null;
+  const expect = rawIndice == null || rawIndice === "" ? null : Number(rawIndice);
+  let result = null;
+  try {
+    result = await api(
+      `/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/retract`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          expect == null || !isFinite(expect) ? {} : { expect_last_human_indice: expect }
+        ),
+      }
+    );
+  } catch (err) {
+    toast(t("撤回失败") + "：" + ((err && err.message) || ""), true);
+    return;
+  }
+  // 前端缓存的「本轮开始前基线 / 流式 DOM」都属于撤回前的内容，必须整份丢掉，
+  // 否则切出视图再回来会从 baseHtml 把旧内容渲染回去。
+  if (stream) {
+    stream.baseHtml = null;
+    stream.historyMarkdown = "";
+    stream.releaseReply();
+  }
+  await reloadChatHistoryInPlace();
+  refreshSessions();
+  if (result && result.verified === false) {
+    toast(t("已撤回，但后端校验未通过，请检查历史是否正常（详见 logs/server.log）。"), true);
+  } else {
+    toast(t("已撤回这条消息及其之后的所有消息"));
+  }
+}
+
+/* 原地重拉主会话历史（不动整页 render()，避免闪屏）：撤回 / 其它破坏性操作后复用。 */
+async function reloadChatHistoryInPlace() {
+  const historyEl = $("#historyMd");
+  if (!historyEl || !S.agentId || !S.threadId) return;
+  const base = `/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}`;
+  try {
+    const h = await api(`${base}/history`);
+    setHistoryHtml(historyEl, h.markdown);
+    injectExportButtons(historyEl);
+  } catch (e) {
+    historyEl.innerHTML = `<div class="muted">${t("（无历史）")}</div>`;
+  }
+  // 子会话下拉按最新数据重建（撤回会把这一轮的子 agent checkpoint 一起删掉）。
+  const sel = $("#subgraphSel");
+  if (sel) {
+    sel.value = "";
+    while (sel.options.length > 1) sel.remove(1);
+    try {
+      const subs = await api(`${base}/subgraphs`);
+      subs.forEach(s => { const o = document.createElement("option"); o.value = s.node_name; o.textContent = s.node_name; sel.appendChild(o); });
+    } catch (e) { /* 无子图 */ }
+  }
+  // 落点：最后一条用户消息（也就是下一次还能继续撤回的那一条）。
+  const blocks = historyEl.querySelectorAll(".user-msg-block");
+  if (blocks.length) blocks[blocks.length - 1].scrollIntoView({ block: "start" });
+  else {
+    const pane = $("#historyPane");
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }
+}
+
 function unitField(id, val, unit, extraLabel, tip) {
   return `<div class="field"><label>${esc(extraLabel || "")}${tip ? info(tip) : ""}</label>
     <div class="unit-row">
@@ -13696,7 +13808,7 @@ async function renderChatView() {
         const sub = refSubgraphSel ? refSubgraphSel.value : "";
         const h = sub
           ? await api(`${base}/subgraphs/${encodeURIComponent(sub)}/history`)
-          : await api(`${base}/history`);
+          : await api(`${base}/history?retractable=0`);
         setHistoryHtml(refHistoryEl, h.markdown);
         injectExportButtons(refHistoryEl);
         restoreMsgAnchor(anchor, refPane);
@@ -13765,10 +13877,12 @@ async function renderChatView() {
           refHistoryEl.innerHTML = refStream.baseHtml;
           injectExportButtons(refHistoryEl);
           pairRepairDom(refHistoryEl, "render");
+          // 参考列只读：主列留下的撤回图标不显示。
+          refHistoryEl.querySelectorAll(".retract-btn").forEach((n) => n.remove());
           if (refStream.replyEl) refHistoryEl.appendChild(refStream.replyEl);
           refStream.renderStream();
         } else {
-          const h = await api(`/api/agents/${encodeURIComponent(refAgentId)}/threads/${encodeURIComponent(refThreadId)}/history`);
+          const h = await api(`/api/agents/${encodeURIComponent(refAgentId)}/threads/${encodeURIComponent(refThreadId)}/history?retractable=0`);
           if (!initAlive()) return;
           setHistoryHtml(refHistoryEl, h.markdown);
           injectExportButtons(refHistoryEl);
@@ -13825,6 +13939,8 @@ async function renderChatView() {
         setStatus: (mode, actor) => setRefStatus(mode, actor),
         getStatusMode: () => refStatusMode,
         isPinned: () => (refPinCtl ? refPinCtl.isPinned() : false),
+        // 参考列 = 只读参照列：拉 /history 时带 ?retractable=0，绝不显示「撤回」图标。
+        refSide: true,
       }).catch(() => {});
     })().catch(() => { /* 参考列加载失败不影响主列 */ });
   }
@@ -14857,6 +14973,8 @@ class SessionStream {
         view.historyEl.innerHTML = this.baseHtml;
         injectExportButtons(view.historyEl);
         pairRepairDom(view.historyEl, "render");
+        // 参考列永远是只读参照：即使复用的 baseHtml 来自主列（里面带撤回图标）也要摘掉。
+        if (view.refSide) view.historyEl.querySelectorAll(".retract-btn").forEach((n) => n.remove());
       } else if (this.historyMarkdown) {
         setHistoryHtml(view.historyEl, this.historyMarkdown);
         injectExportButtons(view.historyEl);
@@ -15023,7 +15141,7 @@ class SessionStream {
     const pane = this._paneEl();
     const anchor = capturePaneAnchor(pane);
     try {
-      const h = await api(`/api/agents/${encodeURIComponent(this.agentId)}/threads/${encodeURIComponent(this.threadId)}/history`);
+      const h = await api(`/api/agents/${encodeURIComponent(this.agentId)}/threads/${encodeURIComponent(this.threadId)}/history${(this.view && this.view.refSide) ? "?retractable=0" : ""}`);
       if (this.runId === runId && this.status === "completed") {
         this.historyMarkdown = h.markdown || "";
         this.baseHtml = null;

@@ -14,6 +14,7 @@ from app.runtime.persistence import build_persistence
 from app.runtime.streaming import has_unanswered_human_tail as run_graph_has_unanswered_human_tail
 from app.runtime.streaming import repair_tool_results as run_graph_tool_repair
 from app.runtime.streaming import run_agent_stream
+from app.services import retract as retract_service
 from app.services import threads as threads_service
 from app.services.messages_json import dict_to_message
 
@@ -305,16 +306,37 @@ class ChatManager:
         config = self.config_store.load(agent_id)
         await threads_service.delete_thread(config.checkpoint_conn_string, thread_id)
 
-    async def thread_history(self, agent_id: str, thread_id: str) -> str | None:
+    async def thread_history(
+        self, agent_id: str, thread_id: str, *, retractable: bool = True
+    ) -> str | None:
         config = self.config_store.load(agent_id)
         settings = _load_history_settings(self.config_store._dir)
         return await threads_service.get_thread_history_markdown(
-            config.checkpoint_conn_string, thread_id, **settings
+            config.checkpoint_conn_string, thread_id, retractable=retractable, **settings
         )
 
     async def thread_subgraphs(self, agent_id: str, thread_id: str) -> list[dict]:
         config = self.config_store.load(agent_id)
         return await threads_service.list_subgraph_nodes(config.checkpoint_conn_string, thread_id)
+
+    async def retract_last_user_message(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        expect_last_human_indice: int | None = None,
+    ) -> dict:
+        """撤回到最后一条用户消息之前（真删边界之后的 checkpoint 存储，含子图）。
+
+        纯数据库操作，不建图、不跑图、不联网；调用方必须先确认该会话没有正在运行的
+        run（见 ``app/api/threads.py`` 的运行状态守卫）。
+        """
+        config = self.config_store.load(agent_id)
+        return await retract_service.retract_last_user_message(
+            config.checkpoint_conn_string,
+            thread_id,
+            expect_last_human_indice=expect_last_human_indice,
+        )
 
     async def subgraph_history(self, agent_id: str, thread_id: str, node_name: str) -> str | None:
         config = self.config_store.load(agent_id)
