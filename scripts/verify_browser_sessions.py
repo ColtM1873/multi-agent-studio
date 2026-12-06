@@ -213,7 +213,7 @@ def main() -> int:
                 )
                 assert manager._allocate_theme(d1)["border_color"] == "#123456"
 
-                # ---- 6. 删会话但浏览器还活着：档案转 live，可被别的会话接管 ----
+                # ---- 6. 删会话但浏览器还活着：视作弃养，不能被「打开浏览器」自动领回 ----
                 _attach(manager, b1, 12343)
                 assert b1.theme is not None
                 survivor_dir = b1.profile_dir
@@ -224,10 +224,24 @@ def main() -> int:
                 assert Path(survivor_dir).is_dir()  # 不删目录
                 assert survivor_id in manager._live_profiles  # 仍被存活进程占着
                 assert survivor_id in manager._used_profile_ids(manager.sessions())
-                assert manager._profiles[survivor_id].get("owner_released") is True
+                # 新语义：删除会话 = 弃养（不再是 owner_released 自动复用）
+                assert manager._profiles[survivor_id].get("relinquished") is True
+                assert manager._profiles[survivor_id].get("owner_released") is None
+                assert manager._live_profiles[survivor_id].get("abandoned") is True
+                assert manager._live_profiles[survivor_id]["agent_id"] == ""
 
                 e1 = manager.get("A", "接管会话")
-                assert _acquire(manager, e1) == survivor_dir
+                # 「打开浏览器」只做新分配，绝不接管弃养浏览器
+                assert _acquire(manager, e1) != survivor_dir
+                assert e1.profile_id != survivor_id
+                assert survivor_id in manager._live_profiles
+
+                # 「接管已有浏览器」才是弃养池的唯一入口
+                with patch.object(
+                    BrowserController, "ensure_connected", lambda self: None
+                ):
+                    taken6 = manager.takeover_abandoned("A", "接管会话")
+                assert taken6.get("ok") is True, taken6
                 assert e1.profile_id == survivor_id
                 assert e1.theme == survivor_theme  # 接管存活窗口时沿用原颜色
                 assert survivor_id not in manager._live_profiles
@@ -237,16 +251,21 @@ def main() -> int:
                 assert manager.status("A", "会话一")["paused"] is True
                 assert manager.toggle_pause("A", "会话一") is False
 
-                # ---- 8. 删除 multi-agent：只摘会话，档案仍留在池里 ----
+                # ---- 8. 删除 multi-agent：只摘会话，存活的浏览器转弃养 ----
                 live_before = set(manager._profiles)
                 released = manager.release_agent("B")
                 assert released >= 1
                 assert not [s for s in manager.sessions() if s.agent_id == "B"]
                 assert set(manager._profiles) == live_before
+                # 新语义：只对「浏览器仍存活」的档案写 relinquished；已关闭的
+                # 档案不写任何标记，删除会话对全局池没有影响。
+                for pid, live in manager._live_profiles.items():
+                    item = manager._profiles.get(pid) or {}
+                    if live.get("agent_id") == "B" or item.get("last_agent_id") == "B":
+                        assert item.get("relinquished") is True
                 assert all(
-                    item.get("owner_released")
+                    item.get("owner_released") is None
                     for item in manager._profiles.values()
-                    if item.get("last_agent_id") == "B"
                 )
 
                 # ---- 9. 程序重启：存活档案被发现，并能被原会话接管 ----
@@ -319,7 +338,7 @@ def main() -> int:
                     "border_color": "#ff0000",
                     "text_color": "#ffffff",
                 }
-                assert legacy_manager._profiles[ordered[1]].get("owner_released") is True
+                assert legacy_manager._profiles[ordered[1]].get("relinquished") is True
                 assert legacy_manager._profiles[ordered[0]]["last_agent_id"] == "B"
                 # 迁移后落盘为 v2，并留了 v1 备份
                 saved = json.loads(
@@ -368,7 +387,7 @@ def main() -> int:
                 assert a.controller.launcher.profile_dir is None
                 assert a.controller.client is None  # detach_browser 已断开 CDP
                 assert owner._profiles[id1].get("relinquished") is True
-                assert owner._profiles[id1].get("owner_released") is True
+                assert owner._profiles[id1].get("owner_released") is None
                 assert id1 in owner._live_profiles
                 assert 12501 in LIVE_PORTS  # 浏览器进程仍在
                 assert owner.has_abandoned_browser() is True
@@ -584,6 +603,89 @@ def main() -> int:
                 assert got_x.get("port") == 12531
                 assert other_x.profile_id == x_abandoned
                 x2.shutdown()
+
+                # ---- 16. 删除「没有打开浏览器」的会话：对全局池零影响 ----
+                z_base = base / "release_without_browser"
+                z_store = Store(z_base)
+                _write_settings(z_store)
+                z = bs.BrowserSessionManager(z_store)
+                _quiet(z)
+                za = z.get("A", "会话一")
+                z_path = _acquire(z, za)
+                z_pid = za.profile_id
+                assert z_pid not in z._live_profiles
+                assert z.release("A", "会话一") is True
+                assert z._profiles[z_pid].get("relinquished") is None
+                assert z._profiles[z_pid].get("owner_released") is None
+                assert z_pid not in z._live_profiles
+                # 该档案仍是空闲档案，下一个会话可按优先级直接租用（新开浏览器）。
+                zb = z.get("B", "新会话")
+                assert _acquire(z, zb) == z_path
+                assert zb.profile_id == z_pid
+                z.shutdown()
+
+                # ---- 17. 弃养浏览器关闭后，档案应回到全局池（旧标记不永久占位） ----
+                y_base = base / "abandoned_closed"
+                y_store = Store(y_base)
+                _write_settings(y_store)
+                y1 = bs.BrowserSessionManager(y_store)
+                _quiet(y1)
+                ya = y1.get("A", "会话一")
+                _acquire(y1, ya)
+                y_dir = ya.profile_dir
+                _attach(y1, ya, 12541)
+                y1._allocate_theme(ya)
+                y_pid = ya.profile_id
+                assert y1.relinquish("A", "会话一").get("ok") is True
+                assert y1._profiles[y_pid].get("relinquished") is True
+                # 模拟浏览器关闭：端口消失 + 文件删除 + live 清理
+                LIVE_PORTS.discard(12541)
+                (Path(y_dir) / "DevToolsActivePort").unlink(missing_ok=True)
+                y1._live_profiles.pop(y_pid, None)
+                y1.shutdown()
+
+                y2 = bs.BrowserSessionManager(y_store)
+                _quiet(y2)
+                assert y2._profiles[y_pid].get("relinquished") is True
+                yb = y2.get("B", "新会话")
+                # 浏览器已关：弃养标记是陈旧的，_lease_profile_locked 会清掉它，
+                # 让档案按全局池优先级重新参与分配。
+                assert _acquire(y2, yb) == y_dir
+                assert yb.profile_id == y_pid
+                assert y2._profiles[y_pid].get("relinquished") is None
+                y2.shutdown()
+
+                # ---- 18. 重启后 _sessions 为空，删 agent 仍应把存活浏览器转弃养 ----
+                w_base = base / "release_agent_after_restart"
+                w_store = Store(w_base)
+                _write_settings(w_store)
+                w1 = bs.BrowserSessionManager(w_store)
+                _quiet(w1)
+                wa = w1.get("A", "会话一")
+                _acquire(w1, wa)
+                _attach(w1, wa, 12551)
+                w1._allocate_theme(wa)
+                w_pid = wa.profile_id
+                w1.shutdown()
+
+                w2 = bs.BrowserSessionManager(w_store)
+                w2._discover_live_profiles()
+                _quiet(w2)
+                assert w2.sessions() == []
+                assert w_pid in w2._live_profiles
+                assert w2.release_agent("A") == 0  # 没有内存会话可摘
+                assert w2._profiles[w_pid].get("relinquished") is True
+                assert w2._live_profiles[w_pid].get("abandoned") is True
+                assert w2._live_profiles[w_pid]["agent_id"] == ""
+                wb = w2.get("B", "接管会话")
+                with patch.object(
+                    BrowserController, "ensure_connected", lambda self: None
+                ):
+                    got_w = w2.takeover_abandoned("B", "接管会话")
+                assert got_w.get("ok") is True, got_w
+                assert got_w.get("port") == 12551
+                assert wb.profile_id == w_pid
+                w2.shutdown()
 
                 manager.shutdown()
         finally:

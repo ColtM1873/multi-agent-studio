@@ -350,8 +350,8 @@ class BrowserSessionManager:
             theme = _normalize_theme(item.get("theme"))
             if theme:
                 profile["theme"] = theme
-            if item.get("released"):  # BID113：旧版的「已释放」= 原会话已删除
-                profile["owner_released"] = True
+            if item.get("released"):  # 旧版「已释放」= 原会话已删除 → 新语义归并为弃养
+                profile["relinquished"] = True
             profiles[pid] = profile
         self._profiles = profiles
         # 迁移前留一份原文件，避免用户的登录态映射被悄然改写后无法回溯。
@@ -481,11 +481,12 @@ class BrowserSessionManager:
     def _live_entry_locked(self, profile_id: str, port: int | None = None) -> dict | None:
         """构造 ``_live_profiles`` 条目（存活浏览器的事实快照）。
 
-        BID114：用户显式放弃的档案（``relinquished``）在磁盘上仍保留
-        ``last_agent_id``/``last_thread_id``，但它已经**不属于**那个会话：
-        程序重启后既不能给原会话着色，也不能被原会话自动领回。因此这里把
-        归属键清空并打 ``abandoned``；它仍留在 ``_live_profiles`` 里占色，
-        也可通过「接管已有浏览器」显式领养。
+        BID114/BID115：用户显式放弃或「浏览器还开着时删除会话」都归并为
+        ``relinquished``；旧版 ``owner_released`` 只作兼容读取。弃养档案在
+        磁盘上仍保留 ``last_agent_id``/``last_thread_id``，但它已经**不属于**
+        那个会话：程序重启后既不能给原会话着色，也不能被原会话自动领回。
+        因此这里把归属键清空并打 ``abandoned``；它仍留在 ``_live_profiles``
+        里占色，也可通过「接管已有浏览器」显式领养。
         """
         item = self._profiles.get(profile_id)
         if item is None:
@@ -502,7 +503,9 @@ class BrowserSessionManager:
             "theme": _normalize_theme(item.get("theme")),
             "checked_at": time.monotonic(),
         }
-        if item.get("relinquished"):
+        if item.get("relinquished") or item.get("owner_released"):
+            # 新语义：删除会话（浏览器仍开着）与用户点「放弃」都归并为弃养。
+            # ``owner_released`` 只作为旧版数据兼容读取，不再新写。
             entry["agent_id"] = ""
             entry["thread_id"] = ""
             entry["agent_name"] = ""
@@ -536,39 +539,18 @@ class BrowserSessionManager:
         except Exception:  # noqa: BLE001
             return False
 
-    # 本函数于BID113引入
-    def _can_adopt_locked(self, profile_id: str, session: BrowserSession) -> bool:
-        """存活浏览器能不能交给这个会话接管。
-
-        * 上次使用它的就是本会话（程序重启 / 会话重建）→ 可以；
-        * 上次使用它的会话已经被删除（``release`` 打了 ``owner_released``）→ 可以；
-        * 只是「程序重启后原会话还没进内存」→ 不可以，否则别的会话会抢走它的窗口；
-        * 没有记录所有者（极旧数据）→ 可以，避免留下永远没人认领的窗口。
-        """
-        live = self._live_profiles.get(profile_id)
-        item = self._profiles.get(profile_id) or {}
-        if (live or {}).get("abandoned"):
-            return False
-        agent_id = str((live or {}).get("agent_id") or item.get("last_agent_id") or "")
-        thread_id = str((live or {}).get("thread_id") or item.get("last_thread_id") or "")
-        if (agent_id, thread_id) == session.key:
-            return True
-        if item.get("owner_released"):
-            return True
-        return not agent_id and not thread_id
-
     # 本函数于BID114引入
     @staticmethod
     def _profile_is_abandoned(item: dict | None) -> bool:
         """该档案背后是否有一个「可被其他会话接管」的存活浏览器。
 
-        * 用户点击「放弃浏览器接管权」→ ``owner_released`` + ``relinquished``；
-        * 删除会话时浏览器还开着 → ``owner_released``（保留 ID102 的自动复用语义，
-          但不会被 ``relinquished`` 的显式放弃逻辑挡住）；
+        * 用户点击「放弃浏览器接管权」→ ``relinquished``；
+        * 删除会话时浏览器还开着 → 新语义同样写 ``relinquished``（逻辑归并，
+          不再新写 ``owner_released``）；``owner_released`` 只兼容旧数据；
         * 极旧数据没有所有者信息 → 也视为可接管，避免留下永远没人认领的窗口。
         """
         item = item or {}
-        if item.get("owner_released"):
+        if item.get("relinquished") or item.get("owner_released"):
             return True
         return not item.get("last_agent_id") and not item.get("last_thread_id")
 
@@ -578,7 +560,8 @@ class BrowserSessionManager:
 
         程序刚启动时 discovery 线程可能还没扫到这个档案；用户点「接管已有浏览器」
         必须当场再确认一次，否则会误报「当前没有可接管的弃养浏览器」。
-        只处理已标记可接管的档案（``owner_released`` / 无主），不会碰普通归属。
+        只处理已标记可接管的档案（``relinquished`` / 旧 ``owner_released`` / 无主），
+        不会碰普通归属。
         """
         for pid in self._ordered_profile_ids():
             if pid in self._live_profiles:
@@ -654,39 +637,40 @@ class BrowserSessionManager:
             launcher.set_profile(None)
 
     # 本函数于BID114引入
-    def _abandon_session_locked(
-        self, session: BrowserSession, *, user_relinquish: bool = False
-    ) -> bool:
-        """让一个会话放弃它当前租用的浏览器档案（不关闭浏览器进程）。
+    def _abandon_session_locked(self, session: BrowserSession) -> bool:
+        """让一个会话与当前浏览器档案解除关系（不关闭浏览器进程）。
 
-        ``user_relinquish=True`` 表示用户点了「放弃浏览器接管权」：档案打上
-        ``relinquished``，之后只能通过「接管已有浏览器」显式领养，不会被
-        浏览器工具/程序重启时的自动接管逻辑悄悄拿回去。
-        删除会话（``release``）只打 ``owner_released``，保留原有的自动复用语义。
+        新语义下「被删除的会话」与「用户点放弃」归并为同一条弃养线：
+
+        * 浏览器仍存活 → 档案写 ``relinquished``，live 条目变成 abandoned
+          （空归属键），之后只能通过「接管已有浏览器」显式领养；
+        * 浏览器已关 / 本来就没打开 → 只退租，**不写任何标记**，删除会话
+          对全局档案池没有任何影响（旧版 ``owner_released`` 不再新写）。
 
         返回是否真的留下了一个仍存活的浏览器进程。
         """
         pid = session.profile_id
         keep_live = False
-        if pid and pid in self._profiles:
+        port = session._probe_port
+        if port is None:
+            try:
+                port = session.controller.browser_port()
+            except Exception:  # noqa: BLE001
+                port = None
+        if port is None and pid and pid in self._profiles:
+            # 兜底：会话的探测缓存可能还没建立；直接读档案的 DevToolsActivePort。
+            port = self._port_from_profile_dir(self._profiles[pid].get("profile_dir"))
+        if pid and pid in self._profiles and port and BrowserLauncher._is_port_ready(port):
             item = self._profiles[pid]
             theme = _normalize_theme(session.theme)
             if theme:
                 item["theme"] = dict(theme)
-            item["owner_released"] = True
-            if user_relinquish:
-                item["relinquished"] = True
-            port = session._probe_port
-            if port is None:
-                try:
-                    port = session.controller.browser_port()
-                except Exception:  # noqa: BLE001
-                    port = None
-            if port and BrowserLauncher._is_port_ready(port):
-                entry = self._live_entry_locked(pid, port=port)
-                if entry is not None:
-                    self._live_profiles[pid] = entry
-                    keep_live = True
+            item["relinquished"] = True
+            item.pop("owner_released", None)
+            entry = self._live_entry_locked(pid, port=port)
+            if entry is not None:
+                self._live_profiles[pid] = entry
+                keep_live = True
             self._save_profiles()
         self._release_lease_locked(session)
         session.paused = False
@@ -774,9 +758,9 @@ class BrowserSessionManager:
         """
         for pid in self._ordered_profile_ids():
             item = self._profiles.get(pid) or {}
-            # BID114：用户显式放弃过的浏览器只能通过「接管已有浏览器」领养，
+            # BID114/BID115：弃养（含旧数据 owner_released）只能走「接管已有浏览器」，
             # 不能被程序重启/下一次运行自动拿回去。
-            if item.get("relinquished"):
+            if item.get("relinquished") or item.get("owner_released"):
                 continue
             live = self._live_profiles.get(pid)
             if live is not None and live.get("abandoned"):
@@ -880,40 +864,19 @@ class BrowserSessionManager:
         return None
 
     # 本函数于BID113引入
-    def _adopt_orphan_live_locked(self, session: BrowserSession) -> str | None:
-        """没有空闲档案时，接管「原会话已被删除」的存活浏览器，避免白开新窗口。
-
-        仍然按优先级序列顺序挑；原会话只是还没进内存（程序重启）的窗口绝不碰。
-        """
-        for pid in self._ordered_profile_ids():
-            live = self._live_profiles.get(pid)
-            if not live:
-                continue
-            # BID114：显式弃养的浏览器只走「接管已有浏览器」，不做自动兜底领养。
-            if live.get("abandoned") or (self._profiles.get(pid) or {}).get(
-                "relinquished"
-            ):
-                continue
-            if not self._can_adopt_locked(pid, session):
-                continue
-            if not self._live_port_ready_locked(pid):
-                self._live_profiles.pop(pid, None)
-                continue
-            path = self._lease_profile_locked(session, pid, live=True)
-            if path:
-                return path
-        return None
-
-    # 本函数于BID113引入
     def _acquire_profile(self, session: BrowserSession) -> str | None:
-        """在真正启动/接管浏览器之前，从全局池里给会话分配一个档案。
+        """在真正启动浏览器之前，从全局池里给会话分配一个档案。
+
+        「打开浏览器」只做两件事：**恢复本会话自己的普通归属**，或
+        **租一个浏览器已关闭的空闲档案 / 新建档案**；绝不接管弃养池，
+        也绝不接管别的会话仍开着的浏览器（那只能走「接管已有浏览器」）。
 
         顺序：
         1. 本会话已有租约且仍然有效 → 继续用（断线重连不换档案）；
-        2. 本会话上次留下的存活浏览器（程序重启 / 会话重建）→ 优先接管；
+        2. 本会话上次留下的存活浏览器（程序重启 / 会话重建）→ 恢复自己的归属；
         3. 按优先级序列找第一个没有被任何会话 / 存活进程占用的档案；
-        4. 没有空闲档案时，接管原会话已被删除的存活浏览器（避免白开新窗口）；
-        5. 全都被占用 → 新建一个，追加到序列末尾。
+           仍存活的档案只登记进 ``_live_profiles``（占位/着色），不租用；
+        4. 全都被占用 → 新建一个，追加到序列末尾。
         """
         with self._lock:
             # 1) 已租用：确认没有在极端竞态里被别的会话抢走。
@@ -933,37 +896,27 @@ class BrowserSessionManager:
                         return path
                 self._release_lease_locked(session)
 
-            # 2) 接管本会话上次留下的存活浏览器。
+            # 2) 恢复本会话上次留下的存活浏览器（只认自己的 last_*，不碰弃养）。
             if self._adopt_own_live_locked(session):
                 return session.profile_dir
 
-            # 3) 优先级最高且空闲的档案。
+            # 3) 优先级最高、浏览器已关闭的空闲档案。
             used = self._used_profile_ids(self._sessions.values(), exclude=session)
             for pid in self._ordered_profile_ids():
                 if pid in used:
                     continue
-                item = self._profiles.get(pid) or {}
-                if item.get("relinquished"):
-                    # BID115：用户显式放弃的浏览器只能通过「接管已有浏览器」领养。
-                    # 即使 discovery 线程还没登记它、或端口暂时探不到，也绝不能
-                    # 在这里悄悄租给会话——那会造成「重启后被自动分配回原会话」，
-                    # 并让「打开浏览器」看起来像接管了弃养窗口。
-                    self._mark_live_locked(pid)
-                    continue
                 if self._profile_port_alive(pid):
-                    # 启动发现线程还没登记它：当场上报为存活，绝不重复启动同一 profile。
+                    # 仍开着的浏览器绝不租给「打开浏览器」：它属于原会话或
+                    # 弃养池。弃养/旧 owner_released 会在这里被登记为 abandoned。
                     self._mark_live_locked(pid)
                     continue
+                # 浏览器已关：档案回到池里；旧 relinquished/owner_released 标记
+                # 由 _lease_profile_locked 清掉，不会永久占着池位。
                 path = self._lease_profile_locked(session, pid)
                 if path:
                     return path
 
-            # 4) 没有空闲档案，但可能有「原会话已不存在」的存活浏览器可以接管。
-            path = self._adopt_orphan_live_locked(session)
-            if path:
-                return path
-
-            # 5) 全被占用 → 新建并追加到优先级序列末尾。
+            # 4) 全被占用 → 新建并追加到优先级序列末尾。
             pid = self._create_profile_locked()
             return self._lease_profile_locked(session, pid)
 
@@ -1016,13 +969,13 @@ class BrowserSessionManager:
     # 档案池：删会话 = 退租（不关浏览器、不删目录）
     # ------------------------------------------------------------------ #
     def release(self, agent_id: str, thread_id: str) -> bool:
-        """会话被删除时归还它的档案租约（BID113 / BID114）。
+        """会话被删除时归还它的档案租约（BID113 / BID114 / BID115）。
 
         * **不关闭**浏览器进程、**不删除**档案目录（登录态/主题都留着）；
         * 只摘掉内存里的 ``BrowserSession``（档案本身仍留在全局池里）；
-        * 若浏览器进程还活着，把它转入 ``_live_profiles``：颜色仍算程序级占用，
-          且后续任何会话都可以按优先级接管这个仍开着的窗口；
-        * 进程已关 = 租约自然结束，什么都不用标记。
+        * 若浏览器进程还活着，把它转入弃养池（``relinquished`` + live abandoned）：
+          颜色仍算程序级占用，但任何会话都必须点「接管已有浏览器」才能领养；
+        * 进程已关 / 从未打开 = 租约自然结束，**不写任何标记**，删除会话无影响。
 
         返回是否真的摘掉了一个内存会话。
         """
@@ -1072,7 +1025,7 @@ class BrowserSessionManager:
             session = self._sessions.get((agent_id, thread_id))
             if session is None or not session.profile_id:
                 return {"ok": False, "error": "当前会话没有可放弃的存活浏览器"}
-            keep_live = self._abandon_session_locked(session, user_relinquish=True)
+            keep_live = self._abandon_session_locked(session)
         if not keep_live:
             return {"ok": False, "error": "当前浏览器已关闭，无需放弃接管权"}
         self._ensure_monitor()
@@ -1087,7 +1040,6 @@ class BrowserSessionManager:
     ) -> dict:
         """自动接管优先级最高的弃养浏览器（不启动新进程）。"""
         session = self.get(agent_id, thread_id, agent_name)
-        was_relinquished = False
         with self._lock:
             if session.profile_id:
                 item = self._profiles.get(session.profile_id) or {}
@@ -1100,7 +1052,7 @@ class BrowserSessionManager:
                 connected = bool(
                     port and BrowserLauncher._is_port_ready(port)
                 )
-                if connected and (item.get("relinquished") or item.get("owner_released")):
+                if connected and self._profile_is_abandoned(item):
                     # 状态错位：这个档案本来就在弃养池里，先退租再走正常接管，
                     # 别把「已经有一个浏览器」误报给用户。
                     self._release_lease_locked(session)
@@ -1124,10 +1076,6 @@ class BrowserSessionManager:
             pid = self._find_abandoned_live_locked()
             if pid is None:
                 return {"ok": False, "error": "当前没有可接管的弃养浏览器"}
-            # 记住它原本是不是「用户显式放弃」：接管失败时原样放回，不改变语义。
-            was_relinquished = bool(
-                (self._profiles.get(pid) or {}).get("relinquished")
-            )
             path = self._lease_profile_locked(session, pid, live=True)
             if not path:
                 return {"ok": False, "error": "接管浏览器失败：档案不可用"}
@@ -1142,9 +1090,7 @@ class BrowserSessionManager:
             # 先锁外断开可能半建成的 CDP，再锁内把档案放回「可接管」。
             self._detach_session_browser(session)
             with self._lock:
-                self._abandon_session_locked(
-                    session, user_relinquish=was_relinquished
-                )
+                self._abandon_session_locked(session)
             return {
                 "ok": False,
                 "error": f"接管浏览器失败：{type(exc).__name__}: {exc}",
@@ -1157,28 +1103,54 @@ class BrowserSessionManager:
         return {"ok": True, "port": state.get("port")}
 
     def release_agent(self, agent_id: str) -> int:
-        """删除 multi-agent 时归还它名下所有会话的档案租约（不关浏览器、不删目录）。"""
+        """删除 multi-agent 时归还它名下所有会话的档案租约（不关浏览器、不删目录）。
+
+        新语义：**只有浏览器仍存活**的档案才转为弃养（``relinquished``）；
+        浏览器已关 / 从未打开的档案不写任何标记，删除会话对全局池没有影响。
+        程序重启后 ``_sessions`` 为空、但浏览器还开着的，也在这里转为弃养。
+        """
         keys = [key for key in list(self._sessions) if key[0] == agent_id]
         released = 0
         for key in keys:
             if self.release(*key):
                 released += 1
-        # BID113：程序重启后 _sessions 可能为空，但该 agent 的浏览器还开着。
-        # 把这些档案也标成「原会话已删除」，允许别的会话按优先级接管窗口。
         with self._lock:
             changed = False
-            for item in self._profiles.values():
+            for pid, live in list(self._live_profiles.items()):
+                item = self._profiles.get(pid)
+                if item is None:
+                    continue
+                live_agent = str(live.get("agent_id") or "")
+                last_agent = str(item.get("last_agent_id") or "")
+                if agent_id not in (live_agent, last_agent):
+                    continue
+                if not item.get("relinquished"):
+                    if not self._live_port_ready_locked(pid):
+                        self._live_profiles.pop(pid, None)
+                        continue
+                    item["relinquished"] = True
+                    item.pop("owner_released", None)
+                    changed = True
+                entry = self._live_entry_locked(pid)
+                if entry is not None and self._live_profiles.get(pid) != entry:
+                    self._live_profiles[pid] = entry
+                    changed = True
+            # discovery 线程可能还没登记；删除 agent 时按档案表再确认一次，
+            # 仍存活的浏览器同样转弃养，已关闭的不写标记。
+            for pid in self._ordered_profile_ids():
+                if pid in self._live_profiles:
+                    continue
+                item = self._profiles.get(pid) or {}
                 if str(item.get("last_agent_id") or "") != agent_id:
                     continue
-                item["owner_released"] = True
-                changed = True
-            for pid, live in self._live_profiles.items():
-                if str(live.get("agent_id") or "") != agent_id:
+                if not self._profile_port_alive(pid):
                     continue
-                item = self._profiles.get(pid)
-                if item is not None and not item.get("owner_released"):
-                    item["owner_released"] = True
-                    changed = True
+                item["relinquished"] = True
+                item.pop("owner_released", None)
+                entry = self._live_entry_locked(pid)
+                if entry is not None:
+                    self._live_profiles[pid] = entry
+                changed = True
             if changed:
                 self._save_profiles()
         return released
