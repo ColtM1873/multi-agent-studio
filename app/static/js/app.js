@@ -13686,6 +13686,12 @@ async function renderChatView() {
             toast(t("已放弃浏览器接管权"));
           }
         } else {
+          // 点击前再同步一次状态：程序重启后本会话的普通归属浏览器可能刚被
+          // status 恢复，而按钮还停留在「接管已有浏览器」。若这时直接发
+          // takeover，后端会先 get() 接回那个浏览器，再报「已经有一个浏览器」。
+          // 先刷新到绿灯就只更新按钮，不再发接管请求（BID115）。
+          const fresh = await refreshBrowserUI();
+          if (fresh.connected) return;
           const r = await api("/api/browser/takeover", {
             method: "POST",
             body: JSON.stringify({ agent_id: S.agentId, thread_id: S.threadId }),

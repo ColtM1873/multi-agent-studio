@@ -261,6 +261,10 @@ def main() -> int:
                 restarted._discover_live_profiles()
                 _quiet(restarted)
                 assert a3_id in restarted._live_profiles
+                # BID115：程序重启后会话还没进内存，状态接口也要能直接看到
+                # 仍归它的浏览器（否则前端没有绿灯、也没有「放弃接管权」）。
+                assert restarted.status("A", "会话三")["connected"] is True
+                assert restarted.status("A", "会话三")["port"] == 12344
                 # 程序重启后原会话还没进内存，别的会话不能抢它的窗口：
                 # 只能拿空闲档案，或新建。
                 other = restarted.get("B", "抢窗口")
@@ -407,6 +411,179 @@ def main() -> int:
                 assert f.profile_id is None
                 assert owner.relinquish("A", "空接管").get("ok") is False
                 owner.shutdown()
+
+                # ---- 13. BID115：普通重启后进入会话即恢复，可直接放弃接管权 ----
+                r_base = base / "restart_plain"
+                r_store = Store(r_base)
+                _write_settings(r_store)
+                r1 = bs.BrowserSessionManager(r_store)
+                _quiet(r1)
+                ra = r1.get("A", "会话一")
+                _acquire(r1, ra)
+                _attach(r1, ra, 12511)
+                r1._allocate_theme(ra)
+                r1.shutdown()
+
+                r2 = bs.BrowserSessionManager(r_store)
+                r2._discover_live_profiles()
+                _quiet(r2)
+                # 会话尚未创建：状态接口按档案表现场恢复，前端直接绿灯。
+                assert r2.peek("A", "会话一") is None
+                assert r2.status("A", "会话一")["connected"] is True
+                assert r2.status("A", "会话一")["port"] == 12511
+                # 不需要先点一次「打开浏览器」，直接放弃也能成功。
+                assert r2.relinquish("A", "会话一").get("ok") is True
+                assert r2.peek("A", "会话一").profile_id is None
+                assert r2.has_abandoned_browser() is True
+                # 放弃后浏览器进程仍在，但已不属于原会话，不再给它着色。
+                assert not [
+                    e
+                    for e in r2.browser_theme_entries()
+                    if e["agent_id"] == "A" and e["thread_id"] == "会话一"
+                ]
+                r2.shutdown()
+
+                # ---- 14. BID115：显式放弃后重启，浏览器仍在弃养池、不回到原会话 ----
+                a_base = base / "restart_abandoned"
+                a_store = Store(a_base)
+                _write_settings(a_store)
+                a1m = bs.BrowserSessionManager(a_store)
+                _quiet(a1m)
+                aa = a1m.get("A", "会话一")
+                _acquire(a1m, aa)
+                _attach(a1m, aa, 12512)
+                a1m._allocate_theme(aa)
+                abandoned_id = aa.profile_id
+                assert a1m.relinquish("A", "会话一").get("ok") is True
+                a1m.shutdown()
+
+                # 14a. 程序刚启动、discovery 还没登记弃养档案时，「打开浏览器」
+                # 也绝不能把弃养档案租给原会话（那会表现成「重启后自动分配」）。
+                a0m = bs.BrowserSessionManager(a_store)
+                _quiet(a0m)
+                a0m._live_profiles.clear()
+                a0 = a0m.get("A", "会话一")
+                assert a0.profile_id is None
+                assert a0m._acquire_profile(a0)
+                assert a0.profile_id != abandoned_id
+                assert a0m._profiles[abandoned_id].get("relinquished") is True
+                a0m.shutdown()
+
+                a2m = bs.BrowserSessionManager(a_store)
+                a2m._discover_live_profiles()
+                _quiet(a2m)
+                live = list(a2m._live_profiles.values())
+                assert len(live) == 1
+                # 弃养 = 没有归属：归属键必须被清空，不能继续挂在最后一个放弃它的会话上。
+                assert live[0].get("abandoned") is True
+                assert live[0]["agent_id"] == "" and live[0]["thread_id"] == ""
+                assert a2m.has_abandoned_browser() is True
+                assert a2m.status("A", "会话一")["connected"] is False
+                assert not [
+                    e
+                    for e in a2m.browser_theme_entries()
+                    if e["agent_id"] == "A" and e["thread_id"] == "会话一"
+                ]
+                # 但它仍占着颜色：设置弹窗要能据此标「使用中」。
+                abandoned_entries = [
+                    e for e in a2m.browser_theme_entries() if e.get("abandoned")
+                ]
+                assert len(abandoned_entries) == 1
+                same = a2m.get("A", "会话一")
+                assert same.profile_id is None, "弃养浏览器不能被原会话自动拿回"
+
+                # 用户看到「接管已有浏览器」时可能先点过「打开浏览器」：
+                # 新租约还在启动中也不该报「该会话已经有一个浏览器」。
+                new_path = a2m._acquire_profile(same)
+                assert new_path and same.profile_id
+
+                class _FakeProc:
+                    terminated = False
+
+                    def poll(self):
+                        return None
+
+                    def terminate(self):
+                        self.terminated = True
+
+                fake = _FakeProc()
+                same.controller.launcher.process = fake
+                with patch.object(
+                    BrowserController, "ensure_connected", lambda self: None
+                ):
+                    taken = a2m.takeover_abandoned("A", "会话一")
+                assert taken.get("ok") is True, taken
+                assert taken["port"] == 12512
+                assert fake.terminated is True
+                assert same._probe_port == 12512
+                assert a2m.has_abandoned_browser() is False
+                a2m.shutdown()
+
+                # ---- 15. BID115：同会话同时存在「弃养档案」+「普通归属档案」 ----
+                # 这是运行副本复现现场的结构：弃养的 p-88 与上次 open 产生的
+                # p-820 的 last_thread 都是岗查查一号。重启后普通归属应自动恢复
+                # （绿灯/放弃），点「接管」应幂等成功而不是弹红字；弃养仍在池里。
+                x_base = base / "restart_mixed"
+                x_store = Store(x_base)
+                _write_settings(x_store)
+                x1 = bs.BrowserSessionManager(x_store)
+                _quiet(x1)
+                xa = x1.get("A", "会话一")
+                _acquire(x1, xa)
+                _attach(x1, xa, 12531)
+                x1._allocate_theme(xa)
+                x_abandoned = xa.profile_id
+                assert x1.relinquish("A", "会话一").get("ok") is True
+
+                # 同一会话再打开一个普通浏览器（模拟复现里的 p-820）。
+                xa2 = x1.get("A", "会话一")
+                assert xa2 is xa
+                assert x1._acquire_profile(xa2)
+                x_plain = xa2.profile_id
+                assert x_plain != x_abandoned
+                _attach(x1, xa2, 12532)
+                x1._allocate_theme(xa2)
+                x1.shutdown()
+
+                x2 = bs.BrowserSessionManager(x_store)
+                x2._discover_live_profiles()
+                _quiet(x2)
+                # 普通归属自动恢复：前端直接看到绿灯与「放弃」，不再显示「接管」。
+                assert x2.status("A", "会话一")["connected"] is True
+                assert x2.status("A", "会话一")["port"] == 12532
+                x_entries = x2.browser_theme_entries()
+                assert (
+                    len(
+                        [
+                            e
+                            for e in x_entries
+                            if e["agent_id"] == "A"
+                            and e["thread_id"] == "会话一"
+                        ]
+                    )
+                    == 1
+                ), "同一会话只应有一条普通归属着色，弃养条目不能重复挂回原会话"
+                assert len([e for e in x_entries if e.get("abandoned")]) == 1
+                # 前端在重启时已经恢复 connected=true，按钮会显示「放弃」，
+                # 不会显示「接管」；因此正常 UI 路径不会去调 takeover，也就
+                # 不会撞上后端「当前会话已经有一个浏览器」的保护。
+                # status 只读，不应顺手创建 BrowserSession。
+                assert x2.peek("A", "会话一") is None
+                # 弃养档案仍在池里，仍可被另一个会话显式接管。
+                assert x2._profiles[x_abandoned].get("relinquished") is True
+                assert x_abandoned in x2._live_profiles
+                # 弃养档案仍在池里，仍可被另一个会话显式接管。
+                assert x2._profiles[x_abandoned].get("relinquished") is True
+                assert x_abandoned in x2._live_profiles
+                other_x = x2.get("B", "接管会话")
+                with patch.object(
+                    BrowserController, "ensure_connected", lambda self: None
+                ):
+                    got_x = x2.takeover_abandoned("B", "接管会话")
+                assert got_x.get("ok") is True, got_x
+                assert got_x.get("port") == 12531
+                assert other_x.profile_id == x_abandoned
+                x2.shutdown()
 
                 manager.shutdown()
         finally:
