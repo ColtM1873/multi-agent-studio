@@ -34,6 +34,7 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +59,8 @@ _PROFILES_FILE = "browser_profiles.json"
 _PROFILES_VERSION = 2
 _PROFILE_DIR_ROOT = ".chrome-profiles/pool"
 _PROFILE_GRACE_SECONDS = 30.0
+# BID138：端口探测是 I/O，必须并发且锁外做（详见 _probe_ports_concurrently）。
+_PORT_PROBE_WORKERS = 8
 
 
 # 本函数于BID113引入
@@ -554,35 +557,123 @@ class BrowserSessionManager:
             return True
         return not item.get("last_agent_id") and not item.get("last_thread_id")
 
-    # 本函数于BID114引入
-    def _discover_abandoned_locked(self) -> None:
+    # 本函数于BID138引入
+    @staticmethod
+    def _probe_ports_concurrently(
+        items: list[tuple[str, int]],
+    ) -> set[str]:
+        """并发探测多个 ``(profile_id, port)``，返回端口真正就绪的档案 id。
+
+        **必须在 manager 锁外调用**（ID101/ID137 第 8 条：每 2 秒一次的
+        ``/api/browser/status`` 与 ``/api/sessions`` 只读内存，不能被网络 I/O 拖住）。
+
+        为什么必须并发：浏览器关掉之后 ``DevToolsActivePort`` 文件仍留在档案
+        目录里，而部分 Windows 环境对「没有进程监听」的 loopback 端口不返回
+        RST，而是丢弃 SYN —— ``BrowserLauncher._is_port_ready()`` 于是要等满
+        ``timing.launch.port_probe_timeout``（默认 1 秒）才判失败。弃养档案
+        越多，串行探测就越接近「档案数 × 1 秒」，那正是「点接管卡 5~6 秒」的
+        来源（BID138）。
+        """
+        unique: dict[str, int] = {}
+        for pid, port in items:
+            if isinstance(port, int):
+                unique.setdefault(pid, port)
+        ready: set[str] = set()
+        if not unique:
+            return ready
+        workers = max(1, min(_PORT_PROBE_WORKERS, len(unique)))
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="browser-port-probe"
+        ) as pool:
+            pending = {
+                pool.submit(BrowserLauncher._is_port_ready, port): pid
+                for pid, port in unique.items()
+            }
+            for future, pid in pending.items():
+                try:
+                    if future.result():
+                        ready.add(pid)
+                except Exception:  # noqa: BLE001
+                    continue
+        return ready
+
+    # 本函数于BID114引入；BID138 起改为锁外并发探测
+    def _discover_abandoned(self) -> set[str]:
         """把磁盘上「可接管但还没进内存」的存活浏览器登记进 ``_live_profiles``。
 
         程序刚启动时 discovery 线程可能还没扫到这个档案；用户点「接管已有浏览器」
         必须当场再确认一次，否则会误报「当前没有可接管的弃养浏览器」。
         只处理已标记可接管的档案（``relinquished`` / 旧 ``owner_released`` / 无主），
         不会碰普通归属。
-        """
-        for pid in self._ordered_profile_ids():
-            if pid in self._live_profiles:
-                continue
-            if not self._profile_is_abandoned(self._profiles.get(pid)):
-                continue
-            self._mark_live_locked(pid)
 
-    # 本函数于BID114引入
-    def _find_abandoned_live_locked(self) -> str | None:
-        """按优先级（档案创建时间）找第一个可接管的弃养浏览器。"""
-        for pid in self._ordered_profile_ids():
-            if pid not in self._live_profiles:
-                continue
-            item = self._profiles.get(pid) or {}
-            if not self._profile_is_abandoned(item):
-                continue
-            if not self._live_port_ready_locked(pid):
+        BID138：探测从「锁内逐个串行」改成「锁内取快照 → 锁外并发探测 → 锁内登记」。
+        返回本次确认存活并登记的档案 id 集合。
+        """
+        with self._lock:
+            pending: list[tuple[str, int]] = []
+            for pid in self._ordered_profile_ids():
+                if pid in self._live_profiles:
+                    continue
+                if not self._profile_is_abandoned(self._profiles.get(pid)):
+                    continue
+                item = self._profiles.get(pid) or {}
+                port = self._port_from_profile_dir(item.get("profile_dir"))
+                if isinstance(port, int):
+                    pending.append((pid, port))
+        if not pending:
+            return set()
+        ready = self._probe_ports_concurrently(pending)
+        if not ready:
+            return set()
+        registered: set[str] = set()
+        with self._lock:
+            for pid, port in pending:
+                if pid not in ready or pid in self._live_profiles:
+                    continue
+                # 探测期间档案可能被租走/被别的会话接管：复查仍是弃养才登记。
+                if not self._profile_is_abandoned(self._profiles.get(pid)):
+                    continue
+                entry = self._live_entry_locked(pid, port=port)
+                if entry is None or not entry.get("abandoned"):
+                    continue
+                self._live_profiles[pid] = entry
+                registered.add(pid)
+            if registered:
+                self._ensure_monitor()
+        return registered
+
+    # 本函数于BID114引入；BID138 起改为锁外并发探测
+    def _find_abandoned_live(self) -> str | None:
+        """按优先级（档案创建时间）找第一个可接管的弃养浏览器。
+
+        BID138：先锁内按 ``seq`` 取出候选快照，再锁外并发探测，最后锁内按原顺序
+        返回第一个仍存活的；探测失败的条目照旧从 ``_live_profiles`` 剔除。
+        这样「只有 1 台活着、其余都已关闭」的现实场景不再逐个付 1 秒超时。
+        """
+        with self._lock:
+            candidates: list[tuple[str, int | None]] = []
+            for pid in self._ordered_profile_ids():
+                if pid not in self._live_profiles:
+                    continue
+                if not self._profile_is_abandoned(self._profiles.get(pid)):
+                    continue
+                port = self._live_profiles[pid].get("port")
+                candidates.append((pid, port if isinstance(port, int) else None))
+        if not candidates:
+            return None
+        ready = self._probe_ports_concurrently(
+            [(pid, port) for pid, port in candidates if port is not None]
+        )
+        with self._lock:
+            for pid, port in candidates:
+                if port is not None and pid in ready:
+                    # 探测期间可能被接走/释放：落状态前重新确认一次。
+                    if pid in self._live_profiles and self._profile_is_abandoned(
+                        self._profiles.get(pid)
+                    ):
+                        return pid
+                    continue
                 self._live_profiles.pop(pid, None)
-                continue
-            return pid
         return None
 
     # 本函数于BID114引入
@@ -747,15 +838,17 @@ class BrowserSessionManager:
         )
         return path
 
-    # 本函数于BID113引入
-    def _adopt_own_live_locked(self, session: BrowserSession) -> bool:
-        """程序重启后，把本会话上次留下的存活浏览器直接接回来（不启动新进程）。
+    # 本函数于BID138引入
+    def _own_live_candidates_locked(
+        self, session: BrowserSession
+    ) -> list[tuple[str, int]]:
+        """锁内：列出本会话「上次使用者」名下、未弃养的浏览器候选（含端口）。
 
-        BID115：程序刚启动时 discovery 线程可能还没扫完，``_live_profiles``
-        为空。这里先按磁盘档案表把「上次使用者就是本会话」的存活浏览器登记
-        进来，再走统一的租用逻辑；否则用户点「放弃浏览器接管权」时会被
-        误报「当前会话没有可放弃的存活浏览器」。
+        BID138：只做快照（读档案 / 读 ``DevToolsActivePort``），不发任何网络
+        请求；探测由调用方在锁外完成。这样 ``get()`` 不再把 1 秒级的端口超时
+        带进 manager 锁里。
         """
+        candidates: list[tuple[str, int]] = []
         for pid in self._ordered_profile_ids():
             item = self._profiles.get(pid) or {}
             # BID114/BID115：弃养（含旧数据 owner_released）只能走「接管已有浏览器」，
@@ -770,16 +863,58 @@ class BrowserSessionManager:
                 str(item.get("last_thread_id") or ""),
             ) != session.key:
                 continue
-            if live is None and not self._mark_live_locked(pid):
-                continue
-            live = self._live_profiles.get(pid)
-            if not live or live.get("abandoned"):
-                continue
-            if not self._live_port_ready_locked(pid):
+            port = live.get("port") if live is not None else None
+            if not isinstance(port, int):
+                port = self._port_from_profile_dir(item.get("profile_dir"))
+            if isinstance(port, int):
+                candidates.append((pid, port))
+        return candidates
+
+    # 本函数于BID113引入
+    def _adopt_own_live_locked(self, session: BrowserSession) -> bool:
+        """程序重启后，把本会话上次留下的存活浏览器直接接回来（不启动新进程）。
+
+        BID115：程序刚启动时 discovery 线程可能还没扫完，``_live_profiles``
+        为空。这里先按磁盘档案表把「上次使用者就是本会话」的存活浏览器登记
+        进来，再走统一的租用逻辑；否则用户点「放弃浏览器接管权」时会被
+        误报「当前会话没有可放弃的存活浏览器」。
+
+        本函数是**锁内串行**版本，给 ``_acquire_profile()`` 这类本来就在锁内
+        的路径用；``get()`` 走锁外并发的 ``_adopt_own_live()``。
+        """
+        for pid, port in self._own_live_candidates_locked(session):
+            try:
+                ready = BrowserLauncher._is_port_ready(port)
+            except Exception:  # noqa: BLE001
+                ready = False
+            if not ready:
                 self._live_profiles.pop(pid, None)
                 continue
             if self._lease_profile_locked(session, pid, live=True):
                 return True
+        return False
+
+    # 本函数于BID138引入
+    def _adopt_own_live(self, session: BrowserSession) -> bool:
+        """``_adopt_own_live_locked`` 的锁外并发版本（``get()`` 专用）。
+
+        端口探测在 manager 锁外并发完成；只有「确认活着」的档案才回锁内租用。
+        租用前复查 ``session.profile_id``，避免探测窗口里被别的路径抢先租上。
+        """
+        with self._lock:
+            candidates = self._own_live_candidates_locked(session)
+        if not candidates:
+            return False
+        ready = self._probe_ports_concurrently(candidates)
+        with self._lock:
+            for pid, _port in candidates:
+                if session.profile_id:
+                    return True
+                if pid in ready:
+                    if self._lease_profile_locked(session, pid, live=True):
+                        return True
+                    continue
+                self._live_profiles.pop(pid, None)
         return False
 
     # 本函数于BID115引入
@@ -821,17 +956,15 @@ class BrowserSessionManager:
                     candidates.append((pid, port))
         # 端口探测（最多 1 秒/个）必须在 manager 锁外做，否则会拖住
         # /api/sessions 这类同样每 2 秒轮询、只读内存的接口（ID101）。
-        for pid, port in live_candidates:
-            try:
-                ready = BrowserLauncher._is_port_ready(port)
-            except Exception:  # noqa: BLE001
-                ready = False
-            if ready:
-                with self._lock:
+        # BID138：候选之间并发探测，再按原顺序取第一个就绪的——同一会话可能
+        # 换过好几个档案，串行探测会把每次 status 轮询拖成「候选数 × 1 秒」。
+        ready_live = self._probe_ports_concurrently(live_candidates)
+        with self._lock:
+            for pid, port in live_candidates:
+                if pid in ready_live:
                     self._own_live_miss.pop(key, None)
                     self._ensure_monitor()
-                return port
-            with self._lock:
+                    return port
                 self._live_profiles.pop(pid, None)
         with self._lock:
             # 只有「没有候选档案」时 miss 才值得缓存；有候选但端口还没就绪
@@ -842,13 +975,11 @@ class BrowserSessionManager:
                 and time.monotonic() - miss_at < 5.0
             ):
                 return None
-        for pid, port in candidates:
-            try:
-                if not BrowserLauncher._is_port_ready(port):
+        ready_disk = self._probe_ports_concurrently(candidates)
+        with self._lock:
+            for pid, port in candidates:
+                if pid not in ready_disk:
                     continue
-            except Exception:  # noqa: BLE001
-                continue
-            with self._lock:
                 entry = self._live_entry_locked(pid, port=port)
                 if entry is not None and not entry.get("abandoned"):
                     self._live_profiles[pid] = entry
@@ -1037,48 +1168,104 @@ class BrowserSessionManager:
         )
         return {"ok": True}
 
-    # 本函数于BID114引入
+    # 本函数于BID114引入；BID138 起探测移出锁并并发
     def takeover_abandoned(
         self, agent_id: str, thread_id: str, agent_name: str = ""
     ) -> dict:
-        """自动接管优先级最高的弃养浏览器（不启动新进程）。"""
+        """自动接管优先级最高的弃养浏览器（不启动新进程）。
+
+        BID138：本方法是「点一下卡 5~6 秒」的修复点。死掉的弃养档案
+        ``DevToolsActivePort`` 残留仍在，而空闲 loopback 端口上的连接探测要等满
+        ``port_probe_timeout``（默认 1 秒）。因此这里遵守两条规矩：
+
+        1. **先找、找不到才扫**：前端能显示「接管已有浏览器」，说明
+           ``has_abandoned_browser()``（只读 ``_live_profiles``）已经是真；
+           正常路径直接命中，一次探测都不做。只有 live 里确实没有可接管条目时
+           （程序刚启动、discovery 未扫完）才现场扫磁盘。
+        2. **探测一律在 manager 锁外做**：锁只用来取快照与落状态，避免把
+           ``/api/browser/status``（2 秒轮询）和 ``/api/sessions`` 一起拖住。
+        """
         session = self.get(agent_id, thread_id, agent_name)
+        # 1) 本会话是否已经有一台浏览器：快照在锁内取，探测在锁外做。
+        #    锁外探测必然有一个 1 秒级窗口，窗口里同一会话的租约可能被别的
+        #    路径改写；pid 对不上就重取一次快照，不让探测结果落到新租约上。
+        connected = False
+        lease_pid: str | None = None
+        for _attempt in range(2):
+            with self._lock:
+                current_pid = session.profile_id
+                current_port = session._probe_port
+            if not current_pid:
+                lease_pid = None
+                connected = False
+                break
+            port = current_port
+            if port is None:
+                try:
+                    port = session.controller.browser_port()
+                except Exception:  # noqa: BLE001
+                    port = None
+            if port is None:
+                port = self._port_from_profile_dir(
+                    (self._profiles.get(current_pid) or {}).get("profile_dir")
+                )
+            connected = False
+            if isinstance(port, int):
+                try:
+                    connected = BrowserLauncher._is_port_ready(port)
+                except Exception:  # noqa: BLE001
+                    connected = False
+            with self._lock:
+                if session.profile_id == current_pid:
+                    lease_pid = current_pid
+                    break
+        else:
+            return {
+                "ok": False,
+                "error": "接管浏览器失败：浏览器状态正在变化，请重试",
+            }
         with self._lock:
             if session.profile_id:
                 item = self._profiles.get(session.profile_id) or {}
-                port = session._probe_port
-                if port is None:
-                    try:
-                        port = session.controller.browser_port()
-                    except Exception:  # noqa: BLE001
-                        port = None
-                connected = bool(
-                    port and BrowserLauncher._is_port_ready(port)
-                )
-                if connected and self._profile_is_abandoned(item):
+                if (
+                    connected
+                    and lease_pid == session.profile_id
+                    and self._profile_is_abandoned(item)
+                ):
                     # 状态错位：这个档案本来就在弃养池里，先退租再走正常接管，
                     # 别把「已经有一个浏览器」误报给用户。
                     self._release_lease_locked(session)
-                elif connected:
+                elif connected and lease_pid == session.profile_id:
                     return {"ok": False, "error": "当前会话已经有一个浏览器"}
                 else:
-                    # 只在真正连上时才算「已经有一个浏览器」。如果只是本会话
-                    # 刚拉起、端口还没就绪的进程，先关掉它再接管弃养浏览器，
-                    # 否则会留下一个孤儿窗口并让用户看到「已经有一个浏览器」。
-                    if self._launch_pending(session):
-                        launcher = getattr(session.controller, "launcher", None)
-                        if launcher is not None:
-                            try:
-                                launcher.close()
-                            except Exception:  # noqa: BLE001
-                                logger.exception("关闭未就绪的浏览器失败（继续接管）")
-                    # 失败/过期的租约：释放，避免占着档案却连不上。
-                    self._release_lease_locked(session)
-            # 程序刚启动、discovery 还没扫到弃养档案时，点击接管也要能成功。
-            self._discover_abandoned_locked()
-            pid = self._find_abandoned_live_locked()
-            if pid is None:
-                return {"ok": False, "error": "当前没有可接管的弃养浏览器"}
+                    # 快照时本会话没有租约、探测窗口里才被别的路径租上：不碰
+                    # 别人的租约，直接继续走接管查找（原本就没有本会话浏览器）。
+                    if lease_pid is not None:
+                        # 只在真正连上时才算「已经有一个浏览器」。如果只是本会话
+                        # 刚拉起、端口还没就绪的进程，先关掉它再接管弃养浏览器，
+                        # 否则会留下一个孤儿窗口并让用户看到「已经有一个浏览器」。
+                        if self._launch_pending(session):
+                            launcher = getattr(session.controller, "launcher", None)
+                            if launcher is not None:
+                                try:
+                                    launcher.close()
+                                except Exception:  # noqa: BLE001
+                                    logger.exception("关闭未就绪的浏览器失败（继续接管）")
+                        # 失败/过期的租约：释放，避免占着档案却连不上。
+                        self._release_lease_locked(session)
+        # 2) 先找已登记的弃养条目；确实没有才现场扫磁盘。两步都不持 lock。
+        pid = self._find_abandoned_live()
+        if pid is None:
+            self._discover_abandoned()
+            pid = self._find_abandoned_live()
+        if pid is None:
+            return {"ok": False, "error": "当前没有可接管的弃养浏览器"}
+        with self._lock:
+            # 探测期间目标可能被别的会话接走或被监控剔除：落状态前复查一次。
+            if pid not in self._live_profiles or not self._profile_is_abandoned(
+                self._profiles.get(pid)
+            ):
+                return {"ok": False, "error": "接管浏览器失败：档案不可用"}
             path = self._lease_profile_locked(session, pid, live=True)
             if not path:
                 return {"ok": False, "error": "接管浏览器失败：档案不可用"}
@@ -1355,17 +1542,19 @@ class BrowserSessionManager:
             launcher.profile_provider = lambda s=session: self._acquire_profile(s)
             launcher.theme_provider = lambda s=session: self._allocate_theme(s)
             self._sessions[key] = session
-            # 程序重启后，本会话上次打开的浏览器可能还活着：直接接回来，
-            # 这样状态接口在第一次工具调用前也能看到它。
-            self._adopt_own_live_locked(session)  # BID113
+        # BID138：程序重启后，本会话上次打开的浏览器可能还活着，要直接接回来
+        # （BID113），但端口探测是 1 秒级网络 I/O，必须在锁外并发做——否则每次
+        # 新建 session 都会把 /api/browser/status（2 秒轮询）与 /api/sessions 拖住。
+        self._adopt_own_live(session)
+        with self._lock:
             self._ensure_monitor()
-            try:
-                from app.runtime.floating_stop import FloatingStop
+        try:
+            from app.runtime.floating_stop import FloatingStop
 
-                FloatingStop.instance().ensure_started()
-            except Exception:  # noqa: BLE001
-                pass
-            return session
+            FloatingStop.instance().ensure_started()
+        except Exception:  # noqa: BLE001
+            pass
+        return session
 
     def _ensure_monitor(self) -> None:
         if self._monitor_thread is not None and self._monitor_thread.is_alive():
