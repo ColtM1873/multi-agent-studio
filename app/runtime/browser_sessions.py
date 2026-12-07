@@ -29,7 +29,6 @@ import json
 import logging
 import os
 import random
-import re
 import shutil
 import threading
 import time
@@ -75,9 +74,13 @@ def _profile_id_for_dir(profile_dir: object) -> str:
 def _new_profile_id() -> str:
     return f"p-{uuid.uuid4().hex[:12]}"
 
+
+#tuple[str, str]  -> (agent_id, thread_id)
 _current_session_key: contextvars.ContextVar[SessionKey | None] = contextvars.ContextVar(
     "current_browser_session_key", default=None
 )
+
+# corresponds to a browser Process, contains a launcher,contains browser file and port number, and a client, which holds cdp connection
 _current_controller: contextvars.ContextVar[BrowserController | None] = contextvars.ContextVar(
     "current_browser_controller", default=None
 )
@@ -90,16 +93,6 @@ def _now() -> str:
 def _now_us() -> str:
     """带微秒的时间戳：档案池的创建/最近使用时刻需要分得出先后（BID113）。"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
-
-
-def _slug(value: str, limit: int = 28) -> str:
-    text = str(value or "").strip()
-    text = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fa5_-]+", "-", text)
-    text = text.strip("-_")
-    if not text:
-        text = "session"
-    return text[:limit]
-
 
 def _hex_to_rgb(color: str) -> tuple[int, int, int]:
     text = color.lstrip("#")
@@ -158,11 +151,16 @@ class BrowserSession:
     # 会话当成空闲档案抢走。
     profile_id: str | None = None
     profile_at: float = 0.0
-    paused: bool = False
+
+    #刹车语义；工具调用前 _wrap_up 读它短路
+    paused: bool = False  
+
     # 当前浏览器正在使用的配色（浏览器关闭后由 probe 清空，释放给后续会话）。
     theme: dict | None = None
+
     # 最近一次分配/确认配色的时间；probe 用它给「浏览器正在启动」留出宽限期。
     theme_at: float = 0.0
+
     # 该配色是否已经被一个真正连上的浏览器确认过。启动期（还没连上）和
     # 运行后再关闭要区别对待：前者保留 30 秒宽限，后者连续两次探测失败即可释放。
     _theme_connected: bool = False
