@@ -9,9 +9,12 @@ BID114 起增加接管权转移：``/relinquish`` 放弃当前会话对存活浏
 
 from __future__ import annotations
 
+import asyncio
+import json
 from contextlib import contextmanager
 
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.runtime.browser_tools_privacy_mask import make_sensitive_masker
@@ -115,6 +118,7 @@ def get_status(agent_id: str | None = None, thread_id: str | None = None):
             "paused": state["paused"],
             # BID114：没有归属浏览器时，前端据此显示「接管已有浏览器」。
             "has_abandoned": browser_session_manager.has_abandoned_browser(),
+            "colour": state.get("colour"),
             "agent_id": agent_id,
             "thread_id": thread_id,
         }
@@ -133,6 +137,49 @@ def get_status(agent_id: str | None = None, thread_id: str | None = None):
     }
 
 
+@router.get("/occupied")
+def get_occupied():
+    """当前占用快照（会话列表页进入时拉一次；之后走 SSE 推送）。"""
+    from app.deps import browser_session_manager
+
+    return browser_session_manager.occupied_snapshot()
+
+
+@router.get("/occupied/stream")
+async def stream_occupied():
+    """浏览器占用快照的 SSE 推送：连接即发一帧快照，之后每次变化推一帧。"""
+    from app.deps import browser_session_manager
+    from app.services import browser_events
+
+    browser_events.bus.bind_loop(asyncio.get_running_loop())
+    queue = browser_events.bus.subscribe()
+    initial = browser_session_manager.occupied_snapshot()
+
+    async def gen():
+        try:
+            yield _sse(initial)
+            while True:
+                event = await queue.get()
+                if event is None:
+                    return
+                yield _sse(event)
+        finally:
+            browser_events.bus.unsubscribe(queue)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _sse(payload: dict) -> str:
+    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
 @router.post("/open")
 def open_browser(body: AgentBody | None = None):
     body = body or AgentBody()
@@ -140,20 +187,14 @@ def open_browser(body: AgentBody | None = None):
         if body.agent_id and body.thread_id:
             from app.deps import browser_session_manager
 
-            existing = browser_session_manager.peek(body.agent_id, body.thread_id)
-            if existing is not None and not browser_session_manager.probe(existing)["connected"]:
+            state = browser_session_manager.status(body.agent_id, body.thread_id)
+            if not state["connected"]:
                 # 上一次浏览器已经关闭：重新打开时不应沿用旧的暂停状态。
-                existing.paused = False
+                browser_session_manager.set_paused(body.agent_id, body.thread_id, False)
         with _browser_ctx(body.agent_id, body.thread_id):
             _apply_browser_timing()
             _controller().ensure_connected()
             warmup_browser(body.agent_id, body.thread_id)
-            if body.agent_id and body.thread_id:
-                from app.deps import browser_session_manager
-
-                fresh = browser_session_manager.peek(body.agent_id, body.thread_id)
-                if fresh is not None:
-                    fresh._probe_at = 0.0
             connected, port = browser_status(body.agent_id, body.thread_id)
         if connected:
             _show_floating(body.agent_id, body.thread_id)

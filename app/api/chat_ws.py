@@ -86,6 +86,24 @@ async def chat_ws(websocket: WebSocket, agent_id: str, thread_id: str):
 
     sid, queue = await session_hub.attach(agent_id, thread_id, run_id, since)
 
+    # ID138：浏览器占用快照走独立事件总线；塞进同一条 writer 队列，
+    # 与 run 事件严格串行。事件不带 run_id/seq，不进入回放日志。
+    from app.services import browser_events
+
+    browser_queue = browser_events.bus.subscribe()
+
+    async def forward_browser_events() -> None:
+        while True:
+            event = await browser_queue.get()
+            if event is None:
+                return
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                continue
+
+    browser_task = asyncio.create_task(forward_browser_events())
+
     async def writer() -> None:
         while True:
             event = await queue.get()
@@ -168,6 +186,12 @@ async def chat_ws(websocket: WebSocket, agent_id: str, thread_id: str):
     except Exception:  # noqa: BLE001
         logger.exception("聊天 WebSocket 处理失败 (agent_id=%s, thread_id=%s)", agent_id, thread_id)
     finally:
+        browser_task.cancel()
+        try:
+            await browser_task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+        browser_events.bus.unsubscribe(browser_queue)
         writer_task.cancel()
         try:
             await writer_task

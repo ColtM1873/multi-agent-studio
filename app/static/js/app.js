@@ -5153,12 +5153,59 @@ function initChatWidthAdjust(opts) {
 // 缓冲；页面刷新后靠后端 run_id+seq 回放重建。
 const sessionStreams = new Map();
 let activeSessionStream = null;
-let sessionSnapshot = { sessions: [], counts: { running: 0, completed: 0 }, browsers: [] };
+let sessionSnapshot = { sessions: [], counts: { running: 0, completed: 0 } };
+// ID138：浏览器占用快照。进入列表/聊天页拉一次，之后由 SSE（列表页）
+// 与 chat WS（browser_occupied 事件）推送更新；不再随 /api/sessions 每 2 秒轮询。
+let browserOccupied = {
+  hasAbandoned: false,
+  agents: new Map(),
+  sessions: new Map(),
+  abandonedColours: [],
+};
+let browserEventsSource = null;
 let sessionPollTimer = null;
 let sessionBallOpen = false;
 let threadsStatusTimer = null;
+let threadsBrowserAbort = null;
+let chatBrowserAbort = null;
 
 function sessionKeyOf(agentId, threadId) { return String(agentId) + "\u0000" + String(threadId); }
+
+function ensureBrowserEvents() {
+  if (browserEventsSource) return;
+  try {
+    browserEventsSource = new EventSource("/api/browser/occupied/stream");
+    browserEventsSource.onmessage = (ev) => {
+      try { applyBrowserOccupiedSnapshot(JSON.parse(ev.data)); } catch (e) { /* 忽略坏帧 */ }
+    };
+    // EventSource 自带断线重连；重连后首帧就是完整快照，能自愈。
+    browserEventsSource.onerror = () => {};
+  } catch (e) {
+    browserEventsSource = null;
+  }
+}
+
+async function refreshBrowserOccupied() {
+  try { applyBrowserOccupiedSnapshot(await api("/api/browser/occupied")); } catch (e) { /* 忽略 */ }
+}
+
+function applyBrowserOccupiedSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  const sessions = new Map();
+  for (const item of (snap.occupied_session || [])) {
+    if (!item || !item.agent_id || !item.thread_id) continue;
+    sessions.set(sessionKeyOf(item.agent_id, item.thread_id), item);
+  }
+  browserOccupied = {
+    hasAbandoned: !!snap.has_abandoned,
+    agents: new Map(Object.entries(snap.occupied_agent || {})),
+    sessions,
+    abandonedColours: Array.isArray(snap.abandoned_colours) ? snap.abandoned_colours : [],
+  };
+  try { syncChatBrowserIndicators(); } catch (e) { /* ignore */ }
+  window.dispatchEvent(new CustomEvent("browser-occupied", { detail: snap }));
+}
+
 function getSessionStream(agentId, agentName, threadId) {
   const key = sessionKeyOf(agentId, threadId);
   let stream = sessionStreams.get(key);
@@ -5176,9 +5223,8 @@ function sessionInfoOf(agentId, threadId) {
   ) || null;
 }
 function browserThemeOf(agentId, threadId) {
-  return (sessionSnapshot.browsers || []).find(
-    (b) => b.agent_id === agentId && b.thread_id === threadId
-  ) || null;
+  const item = browserOccupied.sessions.get(sessionKeyOf(agentId, threadId));
+  return (item && item.colour_theme) ? item.colour_theme : null;
 }
 function isSessionPending(info) {
   if (!info) return false;
@@ -5472,6 +5518,9 @@ function bindBack(cb) { const b = $("#backBtn"); if (b) b.onclick = cb; }
 function render() {
   // 离开聊天视图/重建视图：清掉宽度调整控制器（在调整中会先保存当前窗口大小的比例）。
   if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
+  // ID138：视图重建时解绑浏览器事件监听，避免旧闭包继续更新已经脱离文档的 DOM。
+  if (chatBrowserAbort) { try { chatBrowserAbort.abort(); } catch (e) { /* ignore */ } chatBrowserAbort = null; }
+  if (threadsBrowserAbort) { try { threadsBrowserAbort.abort(); } catch (e) { /* ignore */ } threadsBrowserAbort = null; }
   flushCurrentDraft();
   findCloseAll();
   // 让尚未完成的 renderChatView（尤其是分屏双配置/历史请求）失效
@@ -7934,11 +7983,16 @@ async function openBrowserColorSettings(back) {
   let s;
   try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
   // 已开着浏览器的会话会占用颜色；在列表里标出来，避免误以为预设没生效。
+  // 占用数据来自 /api/browser/occupied（一次请求）；弃养浏览器仍占色，也要算进来。
   let activeBorders = new Set();
   try {
-    const live = await api("/api/sessions");
-    activeBorders = new Set((live.browsers || [])
-      .map(b => browserColorNorm(b.border_color, "").toLowerCase())
+    const live = await api("/api/browser/occupied");
+    const colours = [
+      ...((live.occupied_session || []).map(s => s.colour_theme || {})),
+      ...(live.abandoned_colours || []),
+    ];
+    activeBorders = new Set(colours
+      .map(c => browserColorNorm(c.border_color, "").toLowerCase())
       .filter(Boolean));
   } catch (e) { /* 状态接口失败不影响配色编辑 */ }
   let presets = Array.isArray(s.browser_color_presets)
@@ -10048,6 +10102,15 @@ async function renderThreadsView() {
     S.agentId === agentId &&
     !!$("#threadsBox");
   if (threadsStatusTimer) { clearInterval(threadsStatusTimer); threadsStatusTimer = null; }
+  // ID138：进入列表页读一次占用快照，之后靠 SSE 事件重绘（不再轮询浏览器）。
+  if (threadsBrowserAbort) { try { threadsBrowserAbort.abort(); } catch (e) { /* ignore */ } }
+  const browserAbort = new AbortController();
+  threadsBrowserAbort = browserAbort;
+  ensureBrowserEvents();
+  // 进入列表页读一次；快照回来后再重绘一次（首帧 SSE 可能早于监听注册）。
+  refreshBrowserOccupied().then(() => {
+    if (alive()) drawThreadsBox();
+  }).catch(() => {});
   app.innerHTML = topbar("返回", () => goAgents());
   const view = document.createElement("div");
   view.className = "view";
@@ -10120,10 +10183,10 @@ async function renderThreadsView() {
   const hiddenKey = "hidden_threads_" + agentId;
   const showKey = "show_hidden_" + agentId;
   const hiddenSet = new Set(JSON.parse(localStorage.getItem(hiddenKey) || "[]"));
-  // 会话运行状态 / 浏览器着色属于「增量信息」，不能挡住列表渲染。
-  // 多浏览器任务下 /api/sessions 要为每个会话判断浏览器是否还开着，
-  // 旧实现先 await 它再画列表，页面就会长时间停在「加载中…」。
-  // 这里改为：先用现有快照立即画出来，新快照到了再原地重绘。
+  // 会话运行状态属于「增量信息」，不能挡住列表渲染。
+  // 旧实现先 await /api/sessions 再画列表，浏览器任务多时页面会长时间停在「加载中…」。
+  // 这里改为：先用现有快照立即画出来，新快照到了再原地重绘；
+  // 浏览器着色另由 /api/browser/occupied 快照 + 事件推送提供（ID138）。
   const sessionsReady = refreshSessions();
 
   // 快照列表：用于决定「快照」按钮是否显示（没有快照就不显示按钮）
@@ -10234,21 +10297,14 @@ async function renderThreadsView() {
     return runStateTagHtml(info.status === "completed" ? "done" : "running");
   }
 
-  // 运行状态与浏览器颜色任一变化都要原地重绘；否则浏览器关掉后颜色会留在列表上。
+  // 运行状态变化要原地重绘；浏览器颜色变化改由 browser-occupied 事件直接触发，
+  // 不再把 browsers 塞进这个签名（否则又会依赖 2 秒轮询）。
   function threadStatusSignature() {
     const sessions = (sessionSnapshot.sessions || [])
       .filter(s => s.agent_id === agentId)
       .map(s => [s.thread_id, s.status, s.accepted])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    const browsers = (sessionSnapshot.browsers || [])
-      .filter(b => b.agent_id === agentId)
-      .map(b => [
-        b.thread_id,
-        String(b.border_color || "").toLowerCase(),
-        String(b.text_color || "").toLowerCase(),
-      ])
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    return JSON.stringify([sessions, browsers]);
+    return JSON.stringify(sessions);
   }
 
   function drawThreadsBox() {
@@ -10348,6 +10404,10 @@ async function renderThreadsView() {
   }
   if (!alive()) return;
   drawThreadsBox();
+  // 浏览器占用变化（打开 / 关闭 / 弃养 / 领养）→ 只重绘列表；不参与 2 秒会话轮询。
+  window.addEventListener("browser-occupied", () => {
+    if (alive()) drawThreadsBox();
+  }, { signal: browserAbort.signal });
   // 正在运行 / 完工状态来自后端会话中枢；只在状态签名变化时原地重绘，避免闪烁。
   let lastThreadStatusSig = threadStatusSignature();
   // 进入页面时那次 /api/sessions 回来后再补一次重绘（列表已经在上面画好了）。
@@ -12603,8 +12663,8 @@ function openAttachPicker() {
    并给会话名整块加一层与「会话选择」页同源的浅底色和同色细描边：
      · 浅底 / 描边 = 浏览器边框主色（border_color）
      · 实心圆点 = 字体主题色（text_color，太亮时自动压暗）
-   颜色数据来自 /api/sessions 的 browsers（与列表页同一份 snapshot，2 秒轮询刷新），
-   所以浏览器打开/关闭、颜色变化都会自动同步；浏览器没打开时整块保持原样。 */
+   颜色数据来自 /api/browser/occupied（进入会话读一次）与 browser-occupied 事件推送，
+   所以浏览器打开/关闭、颜色变化都会即时同步；浏览器没打开时整块保持原样。 */
 function chatBrowserIndHTML(agentId, threadId) {
   return `<span class="chat-browser-ind" data-agent-id="${esc(agentId)}" data-thread-id="${esc(threadId)}" role="img" style="display:none;"></span>`;
 }
@@ -12867,7 +12927,7 @@ async function renderChatView() {
   const chatBody = $("#chatBody");
   const pinBtn = $("#pinBtn");
   const chatHeadLeftEl = $(".chat-head-left", view);
-  // 首帧就用缓存的设置画一次；之后由 /api/sessions 的 2 秒轮询继续同步浏览器配色。
+  // 首帧就用缓存的设置画一次；之后由 browser-occupied 事件推送同步浏览器配色。
   applyChatNameWidthLayout();
   syncChatBrowserIndicators();
 
@@ -13576,10 +13636,8 @@ async function renderChatView() {
       }
     }
 
-    async function refreshBrowserUI() {
-      let st = { connected: false, port: null, paused: false, has_abandoned: false };
-      try { st = await api(`/api/browser/status?agent_id=${encodeURIComponent(S.agentId)}&thread_id=${encodeURIComponent(S.threadId)}`); } catch (e) {}
-      const wasConnected = lastConnected;
+    // ID138：所有浏览器按钮状态都收口到这里；HTTP 查询与事件推送共用一套渲染。
+    function applyBrowserState(st) {
       lastConnected = !!st.connected;
       paused = !!st.paused;
       hasAbandoned = !!st.has_abandoned; // BID114
@@ -13594,6 +13652,27 @@ async function renderChatView() {
       }
       updateOwnershipUI(); // BID114
       updateHintState();
+    }
+
+    // 浏览器占用快照（SSE / chat WS 推送）：本会话在 occupied_session 里即 connected。
+    function onBrowserOccupied(ev) {
+      const snap = (ev && ev.detail) || {};
+      const mine = (snap.occupied_session || []).find(
+        s => s.agent_id === S.agentId && s.thread_id === S.threadId
+      );
+      applyBrowserState({
+        connected: !!mine,
+        port: mine ? mine.port : null,
+        paused: mine ? !!mine.paused : false,
+        has_abandoned: !!snap.has_abandoned,
+      });
+    }
+
+    async function refreshBrowserUI() {
+      let st = { connected: false, port: null, paused: false, has_abandoned: false };
+      try { st = await api(`/api/browser/status?agent_id=${encodeURIComponent(S.agentId)}&thread_id=${encodeURIComponent(S.threadId)}`); } catch (e) {}
+      const wasConnected = lastConnected;
+      applyBrowserState(st);
       return { connected: !!st.connected, wasConnected };
     }
 
@@ -13714,14 +13793,16 @@ async function renderChatView() {
     updateHintState();
     updateSensitiveUI();
     updatePrivacyUI();
+    // ID138：进入会话查一次；之后靠事件推送（打开 / 关闭 / 弃养 / 领养 / 暂停），
+    // 不再用 setInterval 轮询浏览器状态。
+    if (chatBrowserAbort) { try { chatBrowserAbort.abort(); } catch (e) { /* ignore */ } }
+    const browserAbort = new AbortController();
+    chatBrowserAbort = browserAbort;
+    window.addEventListener("browser-occupied", onBrowserOccupied, { signal: browserAbort.signal });
+    ensureBrowserEvents();
+    refreshBrowserOccupied();
     await refreshBrowserUI();
     if (lastConnected) await showFloating();
-
-    // 定时同步暂停状态：系统级悬浮按钮可独立翻转暂停，前端据此更新提示按钮置灰
-    const pollId = setInterval(async () => {
-      if (!actionsEl.isConnected) { clearInterval(pollId); stopDomPolling(); return; }
-      await refreshBrowserUI();
-    }, 2000);
   })();
 
   /* ================= 未发送消息缓存：恢复与保存 ================= */
@@ -15375,6 +15456,12 @@ class SessionStream {
   }
 
   async _handleMessage(msg) {
+    if (msg.type === "browser_occupied") {
+      // ID138：浏览器占用快照（由 chat_ws 从事件总线转发）。不带 run_id/seq，
+      // 不参与回放与去重；直接更新全局快照并通知各视图。
+      applyBrowserOccupiedSnapshot(msg);
+      return;
+    }
     if (msg.type === "run_state") {
       this._handleRunState(msg);
       return;

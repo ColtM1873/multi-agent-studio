@@ -50,6 +50,9 @@ class BrowserLauncher:
         # BID113：多实例会话不再把 profile 永久绑在会话上。真正要启动/接管浏览器时，
         # 由 profile_provider 从全局档案池里现取「优先级最高且未被占用」的档案。
         self.profile_provider: Optional[Callable[[], Optional[str]]] = None
+        # ID138：「接管已有浏览器」只能复用现有进程；端口文件缺失/不可用时宁可报错，
+        # 也绝不 Popen 一个新窗口（否则会留下孤儿窗口并丢失原页面）。
+        self.reuse_only: bool = False
         # 浏览器配色：theme 可直接给定；theme_provider 在真正 launch() 前现取，
         # 这样「按用户列表顺序取色 / 不重复」的分配落在实际打开浏览器的时刻。
         self.theme: Optional[dict] = theme
@@ -92,6 +95,9 @@ class BrowserLauncher:
         existing = self._reuse_existing()
         if existing:
             return existing
+        if self.reuse_only:
+            # ID138：接管路径只允许复用，绝不启动新进程。
+            raise BrowserLaunchError("目标浏览器已不可用，无法接管（不会新开窗口）。")
         return self.launch()
 
     def launch(self) -> dict:
