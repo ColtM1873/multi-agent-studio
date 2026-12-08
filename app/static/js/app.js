@@ -337,7 +337,23 @@ const I18N_EN = {
   "显示隐藏对话": "Show hidden conversations",
   "显示隐藏multi-agent配置": "Show hidden multi-agent configs",
   "所有 multi-agent 配置均已隐藏": "All multi-agent configs are hidden",
-  "Multi-Agent配置卡片 设置": "Multi-agent config card settings",
+  "Multi-Agent卡片样式设置": "Multi-agent card style settings",
+  "各式颜色设置": "All Color Settings",
+  "集中管理界面里的各类颜色与外观：文字、配对符号、Markdown 渲染、浏览器、卡片样式、会话列表按钮、顶部按钮栏、消息侧边线条。每一项点开后单独调整，改完点「保存」生效。": "Manage all colors and appearance in one place: text, paired symbols, Markdown rendering, browsers, card style, conversation-list buttons, the top button bar and message side lines. Open an item to adjust it; click Save to apply.",
+  "顶部按钮栏颜色设置": "Top button bar colors",
+  "会话页顶部按钮栏里每个按钮的底色与字体颜色，可分别单独设置。底色默认「无颜色」（沿用现在的白底），自定义的底色会自动调淡成一层浅色。": "Background and text color of every button in the conversation view's top button bar, configured separately. The background defaults to \"no color\" (the current white background); a custom background is automatically lightened to a pale tint.",
+  "两个字号调整按钮（普通字体、思考字体）不在此列。编辑模式按钮进入编辑模式后显示为「退出编辑模式」，那时的颜色由「退出编辑模式按钮颜色」接管。": "The two font-size controls (body text and reasoning) are not included. In edit mode the edit button turns into \"Exit edit mode\"; its color then comes from \"Exit edit mode button color\".",
+  "底色": "Background",
+  "底色（会自动调淡成浅色）": "Background (automatically lightened)",
+  "字体颜色": "Text color",
+  "无颜色（沿用现在的白底）": "No color (keep the current white background)",
+  "边框与文字颜色": "Border and text color",
+  "会话列表里「重命名」按钮的边框与文字颜色（底色固定为白色），默认黑色。": "Border and text color of the Rename button in the conversation list (background stays white). Defaults to black.",
+  "该按钮的显示开关仍在「进阶设置 → 显示重命名按钮」；关闭开关只会隐藏按钮，这里设置的颜色会保留。": "The button's visibility switch stays in Advanced settings → Show rename button. Turning it off only hides the button; the color set here is kept.",
+  "进入编辑模式后，顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色），默认与编辑模式徽标一致的绿色。": "Border and text color of the Exit edit mode button in the top bar while in edit mode (background stays white). Defaults to the same green as the edit-mode badge.",
+  "「进入编辑模式」按钮本身的配色可在「顶部按钮栏颜色设置」里调整；两个状态是分开的。": "The Enter edit mode button's own colors are configured in \"Top button bar colors\"; the two states are separate.",
+  "主会话选择下拉": "Main conversation selector",
+  "会话按钮颜色": "Session button colors",
   "导入本机设置": "Import local settings",
   "已导入本机设置": "Local settings imported",
   "导入失败：设置桥接未加载": "Import failed: settings bridge not loaded",
@@ -2074,7 +2090,7 @@ function showMcpJsonExample(obj) {
 
 /* 系统设置 */
 /* 「退出编辑模式」按钮颜色：只改边框与文字，底色固定白色。
-   颜色存在后端设置里（进阶设置可调），这里把颜色写进 CSS 变量。 */
+   颜色存在后端设置里（各式颜色设置 → 退出编辑模式按钮颜色），这里把颜色写进 CSS 变量。 */
 const EXIT_EDIT_DEFAULT_COLOR = "#16a34a";
 function normalizeHexColor(v) {
   const s = String(v || "").trim();
@@ -2084,7 +2100,8 @@ function applyExitEditColor(color) {
   document.documentElement.style.setProperty("--exit-edit-color", normalizeHexColor(color));
 }
 /* 会话列表「重命名」按钮的颜色（默认黑框黑字，白底固定）。
-   与上面的「退出编辑模式按钮颜色」同构：颜色存后端设置（进阶设置可调），这里写进 CSS 变量。 */
+   与上面的「退出编辑模式按钮颜色」同构：颜色存后端设置（各式颜色设置 → 重命名按钮颜色），
+   这里写进 CSS 变量。 */
 const THREAD_RENAME_DEFAULT_COLOR = "#111111";
 function normalizeThreadRenameColor(v) {
   const s = String(v || "").trim();
@@ -6017,12 +6034,8 @@ async function openSettings() {
         <button class="btn small" id="setInputBox">${t("发送框设置")}</button>
         <button class="btn small" id="setGlobalConfig">${t("全局配置设置")}</button>
         <button class="btn small" id="setAdvanced">${t("进阶设置")}</button>
-        <button class="btn small" id="setColors">${t("字体颜色设置")}</button>
-        <button class="btn small" id="setPairColors">${t("配对符号颜色设置")}</button>
-        <button class="btn small" id="setMdColors">${t("md渲染颜色设置")}</button>
+        <button class="btn small" id="setColorsMenu">🎨 ${t("各式颜色设置")}</button>
         <button class="btn small" id="setChatIdentity">${t("聊天图标及称谓自定义")}</button>
-        <button class="btn small" id="setBrowserColors">${t("浏览器颜色自定义")}</button>
-        <button class="btn small" id="setCard">${t("Multi-Agent配置卡片 设置")}</button>
         <button class="btn small" id="setHtmlConfig" style="${(s.export_html || s.export_chain_html !== false || s.show_local_md_convert_button !== false) ? "" : "display:none;"}">${t("HTML 转换配置表")}</button>
         <button class="btn small" id="setChainExport">🧾 ${t("导出消息链为HTML文件")}</button>
         <button class="btn small" id="setToolResultDisplay">${t("工具调用结果显示设置")}</button>
@@ -6102,12 +6115,8 @@ async function openSettings() {
   mask.querySelector("#setInputBox").onclick = () => { mask.remove(); openInputBoxSettings(); };
   mask.querySelector("#setGlobalConfig").onclick = () => { mask.remove(); openGlobalConfigSettings(); };
   mask.querySelector("#setAdvanced").onclick = () => { mask.remove(); openAdvancedSettings(); };
-  mask.querySelector("#setColors").onclick = () => { mask.remove(); openColorSettings(); };
-  mask.querySelector("#setPairColors").onclick = () => { mask.remove(); openPairColorSettings(); };
-  mask.querySelector("#setMdColors").onclick = () => { mask.remove(); openMdColorSettings(); };
+  mask.querySelector("#setColorsMenu").onclick = () => { mask.remove(); openAllColorsSettings(); };
   mask.querySelector("#setChatIdentity").onclick = () => { mask.remove(); openChatIdentitySettings(); };
-  mask.querySelector("#setBrowserColors").onclick = () => { mask.remove(); openBrowserColorSettings(); };
-  mask.querySelector("#setCard").onclick = () => { mask.remove(); openCardSettings(); };
   mask.querySelector("#setHtmlConfig").onclick = () => { mask.remove(); openHtmlConfigSettings(); };
   mask.querySelector("#setToolResultDisplay").onclick = () => { mask.remove(); openToolResultDisplaySettings(); };
   mask.querySelector("#setSave").onclick = async () => {
@@ -6939,14 +6948,6 @@ async function openAdvancedSettings() {
         <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称只存在本机，不会改动后端 thread 名与历史数据。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_thread_rename" ${s.show_thread_rename_button !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
-      <div class="switch-row" id="adv_thread_rename_color_row" style="${s.show_thread_rename_button !== false ? "" : "display:none;"}">
-        <span class="sw-label">🎨 ${t("重命名按钮颜色")} <i class="info-icon">!<span class="tip">${t("会话列表里「重命名」按钮的边框与文字颜色（底色固定为白色）。点击色块可自定义，默认黑色。仅在上面的「显示重命名按钮」开启时可见。")}</span></i></span>
-        <span class="sw-inline"><input type="color" id="adv_thread_rename_color" value="${esc(normalizeThreadRenameColor(s.thread_rename_button_color))}"></span>
-      </div>
-      <div class="switch-row">
-        <span class="sw-label">🎨 ${t("退出编辑模式按钮颜色")} <i class="info-icon">!<span class="tip">${t("进入编辑模式后，顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色）。点击色块可自定义，默认与编辑模式徽标一致的绿色。")}</span></i></span>
-        <span class="sw-inline"><input type="color" id="adv_exit_edit_color" value="${esc(s.exit_edit_color || "#16a34a")}"></span>
-      </div>
       <div class="muted" style="margin:10px 0 2px;">${t("常用 prompt")}</div>
       <div class="switch-row">
         <span class="sw-label">📝 ${t("会话常用prompt显示行数")} <i class="info-icon">!<span class="tip">${t("会话页「编辑会话常用prompt」弹窗里，每条常用 prompt 最多显示的行数（1~50，默认 10）。超出的行会被裁掉，并在最后一行末尾显示省略号；想看全文可点该条右侧的「编辑」，在独立编辑窗口里查看。")}</span></i></span>
@@ -6954,7 +6955,6 @@ async function openAdvancedSettings() {
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("其他")}</div>
       <div class="modal-actions" style="justify-content:flex-start; flex-wrap:wrap;">
-        <button class="btn small" id="advMsgSideLine">${t("消息侧边线条设置")}</button>
         <button class="btn small" id="advBrowserDelay">${t("浏览器交互延迟设置")}</button>
         <button class="btn small" id="advImportPrefs">${t("导入本机设置")}</button>
       </div>
@@ -6965,17 +6965,8 @@ async function openAdvancedSettings() {
     </div>`;
   document.body.appendChild(mask);
   mask.querySelector("#advCancel").onclick = () => { mask.remove(); openSettings(); };
-  mask.querySelector("#advMsgSideLine").onclick = () => { mask.remove(); openMsgSideLineSettings(() => openAdvancedSettings()); };
   mask.querySelector("#advBrowserDelay").onclick = () => { mask.remove(); openBrowserDelaySettings(() => openAdvancedSettings()); };
   mask.querySelector("#advImportPrefs").onclick = async () => { mask.remove(); await importLocalPrefsFlow(); openAdvancedSettings(); };
-  // 「重命名按钮颜色」只在「显示重命名按钮」开启时才出现（关掉开关时不必配色）
-  const syncRenameColorRow = () => {
-    const on = mask.querySelector("#adv_thread_rename").checked;
-    const row = mask.querySelector("#adv_thread_rename_color_row");
-    if (row) row.style.display = on ? "" : "none";
-  };
-  mask.querySelector("#adv_thread_rename").addEventListener("change", syncRenameColorRow);
-  syncRenameColorRow();
   // 「名称占比分数」只在「左上角会话名称固定占比」开启时出现。
   const syncNameFractionRow = () => {
     const on = mask.querySelector("#adv_chat_fixed_name_width").checked;
@@ -7033,8 +7024,6 @@ async function openAdvancedSettings() {
         // null = 继续跟随「多行显示」的默认（多行开 → 左对齐，多行关 → 居中）
         msg_drawer_sub_center: msgDrawerSubCenterAuto ? null : subCenterBox.checked,
         show_thread_rename_button: mask.querySelector("#adv_thread_rename").checked,
-        thread_rename_button_color: normalizeThreadRenameColor(mask.querySelector("#adv_thread_rename_color").value),
-        exit_edit_color: normalizeHexColor(mask.querySelector("#adv_exit_edit_color").value),
         common_prompt_preview_lines: clampInt(mask.querySelector("#adv_common_prompt_lines").value, 1, 50, 10),
       });
       mask.remove();
@@ -7399,7 +7388,212 @@ async function openGlobalSummarySettings(back) {
   };
 }
 
-async function openColorSettings() {
+/* ── 各式颜色设置（二级菜单）────────────────────────────────────
+   原先散落在主设置（字体颜色 / 配对符号 / md 渲染 / 浏览器 / 卡片）与
+   「进阶设置」（重命名按钮颜色 / 退出编辑模式按钮颜色 / 消息侧边线条）里的
+   颜色与外观入口，统一收进这一个二级菜单。
+   · 多值的复杂设置（颜色池 / 列表 / 多条配色）各自仍是独立弹窗，
+     「返回」用 back 回调回到本菜单，别写死父级；
+   · 只有一项的简单颜色（重命名按钮 / 退出编辑模式按钮）直接作为本弹窗里的
+     一行颜色开关，不再套一层子菜单。 */
+async function openAllColorsSettings() {
+  // 这两行颜色存后端 Settings；保存后由 saveSettings 自动 apply 到 CSS 变量。
+  let s;
+  try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = `
+    <div class="modal" style="width:560px;" data-modal-key="allColors">
+      <h3>🎨 ${t("各式颜色设置")}</h3>
+      <div class="muted" style="margin-bottom:8px;line-height:1.65;">${t("集中管理界面里的各类颜色与外观：文字、配对符号、Markdown 渲染、浏览器、卡片样式、会话列表按钮、顶部按钮栏、消息侧边线条。每一项点开后单独调整，改完点「保存」生效。")}</div>
+      <div class="modal-actions" style="justify-content:flex-start; flex-wrap:wrap;">
+        <button class="btn small" id="acFont">${t("字体颜色设置")}</button>
+        <button class="btn small" id="acPair">${t("配对符号颜色设置")}</button>
+        <button class="btn small" id="acMd">${t("md渲染颜色设置")}</button>
+        <button class="btn small" id="acBrowser">${t("浏览器颜色自定义")}</button>
+        <button class="btn small" id="acCard">${t("Multi-Agent卡片样式设置")}</button>
+        <button class="btn small" id="acTopbar">${t("顶部按钮栏颜色设置")}</button>
+        <button class="btn small" id="acMsgSide">${t("消息侧边线条设置")}</button>
+      </div>
+      <div class="muted" style="margin:14px 0 2px;">${t("会话按钮颜色")}</div>
+      <div class="switch-row">
+        <span class="sw-label">🎨 ${t("重命名按钮颜色")} <i class="info-icon">!<span class="tip">${t("会话列表里「重命名」按钮的边框与文字颜色（底色固定为白色），默认黑色。")}${t("该按钮的显示开关仍在「进阶设置 → 显示重命名按钮」；关闭开关只会隐藏按钮，这里设置的颜色会保留。")}</span></i></span>
+        <span class="sw-inline">
+          <input type="color" id="acRenameColor" value="${esc(normalizeThreadRenameColor(s.thread_rename_button_color))}">
+          <button class="btn small" type="button" id="acRenameReset">${t("恢复默认")}</button>
+        </span>
+      </div>
+      <div class="switch-row">
+        <span class="sw-label">🎨 ${t("退出编辑模式按钮颜色")} <i class="info-icon">!<span class="tip">${t("进入编辑模式后，顶栏「退出编辑模式」按钮的边框与文字颜色（底色固定为白色），默认与编辑模式徽标一致的绿色。")}${t("「进入编辑模式」按钮本身的配色可在「顶部按钮栏颜色设置」里调整；两个状态是分开的。")}</span></i></span>
+        <span class="sw-inline">
+          <input type="color" id="acExitEditColor" value="${esc(normalizeHexColor(s.exit_edit_color))}">
+          <button class="btn small" type="button" id="acExitEditReset">${t("恢复默认")}</button>
+        </span>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="acBack">${t("返回")}</button>
+        <button class="btn primary" id="acSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const back = () => openAllColorsSettings();
+  const goto = (fn) => { mask.remove(); fn(back); };
+  mask.querySelector("#acBack").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#acFont").onclick = () => goto(openColorSettings);
+  mask.querySelector("#acPair").onclick = () => goto(openPairColorSettings);
+  mask.querySelector("#acMd").onclick = () => goto(openMdColorSettings);
+  mask.querySelector("#acBrowser").onclick = () => goto(openBrowserColorSettings);
+  mask.querySelector("#acCard").onclick = () => goto(openCardSettings);
+  mask.querySelector("#acTopbar").onclick = () => goto(openHeadBtnColorSettings);
+  mask.querySelector("#acMsgSide").onclick = () => goto(openMsgSideLineSettings);
+  mask.querySelector("#acRenameReset").onclick = () => {
+    mask.querySelector("#acRenameColor").value = THREAD_RENAME_DEFAULT_COLOR;
+  };
+  mask.querySelector("#acExitEditReset").onclick = () => {
+    mask.querySelector("#acExitEditColor").value = EXIT_EDIT_DEFAULT_COLOR;
+  };
+  mask.querySelector("#acSave").onclick = async () => {
+    try {
+      await saveSettings({
+        ...s,
+        thread_rename_button_color: normalizeThreadRenameColor(mask.querySelector("#acRenameColor").value),
+        exit_edit_color: normalizeHexColor(mask.querySelector("#acExitEditColor").value),
+      });
+      mask.remove();
+      toast(t("设置已保存"));
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ── 顶部按钮栏颜色设置（会话页 .chat-head 上的每个按钮）──────────
+   与会话列表页的浏览器配色同一套思路：每个控件单独存「底色 + 字体颜色」。
+   - 底色默认「无颜色」= 沿用现在的白底；自定义时自动调淡成一层浅色，
+     否则整个按钮会变成一块重色、盖过文字。
+   - 字体颜色默认 #1f2937（也就是现在的 --text），等于默认时不写变量、零行为变化。
+   - 两个字号调整按钮（.zoom-controls）不在此列。
+   DOM 侧只挂 --hb-bg / --hb-fg 两个自定义属性，由 app.css 的一条规则统一消费；
+   纯 localStorage 显示偏好，经 ui_prefs_bridge 落盘。 */
+const HEAD_BTN_FG_DEFAULT = "#1f2937";
+const HEAD_BTN_BG_ALPHA = 0.12;
+const HEAD_BTN_COLOR_FIELDS = [
+  { key: "local-pdf-convert", icon: "📄", label: "将本地PDF转换为md" },
+  { key: "local-md-convert", icon: "🖨", label: "将本地md转换为HTML" },
+  { key: "edit-session-prompt", icon: "📝", label: "编辑会话常用prompt" },
+  { key: "memory-store", icon: "🧠", label: "查看/编辑记忆库" },
+  { key: "del-all-msg", icon: "🗑️", label: "删除全部历史消息" },
+  { key: "edit-mode", icon: "✏️", label: "进入编辑模式" },
+  { key: "proactive-summary", icon: "📝", label: "主动全量总结" },
+  { key: "chain-export", icon: "🧾", label: "将消息链导出为连续HTML文件" },
+  { key: "msg-dir", icon: "☰", label: "消息目录" },
+  { key: "subgraph-sel", icon: "🔀", label: "主会话选择下拉" },
+];
+const headBtnBgKey = (key) => `head-btn-bg-${key}`;
+const headBtnFgKey = (key) => `head-btn-fg-${key}`;
+
+function applyHeadBtnColors() {
+  $$("[data-head-btn]").forEach((el) => {
+    const key = el.dataset.headBtn;
+    if (!key) return;
+    const bg = browserColorNorm(localStorage.getItem(headBtnBgKey(key)), null);
+    const fg = browserColorNorm(localStorage.getItem(headBtnFgKey(key)), null);
+    if (bg) el.style.setProperty("--hb-bg", browserColorTint(bg, HEAD_BTN_BG_ALPHA));
+    else el.style.removeProperty("--hb-bg");
+    if (fg && fg.toLowerCase() !== HEAD_BTN_FG_DEFAULT) el.style.setProperty("--hb-fg", fg);
+    else el.style.removeProperty("--hb-fg");
+  });
+}
+
+async function openHeadBtnColorSettings(back) {
+  const state = {};
+  HEAD_BTN_COLOR_FIELDS.forEach((f) => {
+    state[f.key] = {
+      bg: browserColorNorm(localStorage.getItem(headBtnBgKey(f.key)), null),
+      fg: browserColorNorm(localStorage.getItem(headBtnFgKey(f.key)), null) || HEAD_BTN_FG_DEFAULT,
+    };
+  });
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  const chipStyle = (st) => `background:${st.bg ? browserColorTint(st.bg, HEAD_BTN_BG_ALPHA) : "#ffffff"};color:${st.fg}`;
+  const rowHtml = (f) => {
+    const st = state[f.key];
+    return `<div class="head-btn-color-row${st.bg ? "" : " no-bg"}" data-key="${f.key}">
+      <span class="head-btn-color-chip" style="${chipStyle(st)}">Aa</span>
+      <span class="head-btn-color-name">${f.icon} ${t(f.label)}</span>
+      <span class="head-btn-color-fields">
+        <label class="head-btn-color-field" title="${t("底色（会自动调淡成浅色）")}"><span>${t("底色")}</span><input type="color" data-field="bg" value="${st.bg || "#eef2ff"}"></label>
+        <button type="button" class="btn small" data-act="bg-none" title="${t("无颜色（沿用现在的白底）")}" ${st.bg ? "" : "disabled"}>${t("无")}</button>
+        <label class="head-btn-color-field" title="${t("字体颜色")}"><span>${t("字体颜色")}</span><input type="color" data-field="fg" value="${st.fg}"></label>
+        <button type="button" class="btn small" data-act="reset">${t("恢复默认")}</button>
+      </span>
+    </div>`;
+  };
+  mask.innerHTML = `
+    <div class="modal head-btn-color-modal" style="width:720px;max-height:84vh;overflow:auto;" data-modal-key="headBtnColors">
+      <h3>🎨 ${t("顶部按钮栏颜色设置")}</h3>
+      <div class="muted" style="margin-bottom:6px;line-height:1.65;">${t("会话页顶部按钮栏里每个按钮的底色与字体颜色，可分别单独设置。底色默认「无颜色」（沿用现在的白底），自定义的底色会自动调淡成一层浅色。")}</div>
+      <div class="muted" style="margin-bottom:8px;line-height:1.65;">${t("两个字号调整按钮（普通字体、思考字体）不在此列。编辑模式按钮进入编辑模式后显示为「退出编辑模式」，那时的颜色由「退出编辑模式按钮颜色」接管。")}</div>
+      <div class="head-btn-color-list">${HEAD_BTN_COLOR_FIELDS.map(rowHtml).join("")}</div>
+      <div class="modal-actions">
+        <div class="spacer" style="flex:1;"></div>
+        <button class="btn" id="hbCancel">${t("返回")}</button>
+        <button class="btn primary" id="hbSave">${t("保存")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const syncRow = (row, key) => {
+    const st = state[key];
+    row.classList.toggle("no-bg", !st.bg);
+    const noneBtn = row.querySelector('button[data-act="bg-none"]');
+    if (noneBtn) noneBtn.disabled = !st.bg;
+    const chip = row.querySelector(".head-btn-color-chip");
+    if (chip) chip.setAttribute("style", chipStyle(st));
+  };
+  mask.addEventListener("input", (e) => {
+    const input = e.target.closest("input[data-field]");
+    if (!input) return;
+    const row = input.closest(".head-btn-color-row");
+    const key = row.dataset.key;
+    const field = input.dataset.field;
+    const val = browserColorNorm(input.value, field === "fg" ? HEAD_BTN_FG_DEFAULT : null);
+    if (!val) return;
+    state[key][field] = val;
+    syncRow(row, key);
+  });
+  mask.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const row = btn.closest(".head-btn-color-row");
+    const key = row.dataset.key;
+    const act = btn.dataset.act;
+    if (act === "bg-none") {
+      state[key].bg = null;
+    } else if (act === "reset") {
+      state[key] = { bg: null, fg: HEAD_BTN_FG_DEFAULT };
+      const bgInput = row.querySelector('input[data-field="bg"]');
+      if (bgInput) bgInput.value = "#eef2ff";
+      const fgInput = row.querySelector('input[data-field="fg"]');
+      if (fgInput) fgInput.value = HEAD_BTN_FG_DEFAULT;
+    } else {
+      return;
+    }
+    syncRow(row, key);
+  });
+  mask.querySelector("#hbCancel").onclick = () => { mask.remove(); (back || openSettings)(); };
+  mask.querySelector("#hbSave").onclick = () => {
+    for (const f of HEAD_BTN_COLOR_FIELDS) {
+      const st = state[f.key];
+      if (st.bg) localStorage.setItem(headBtnBgKey(f.key), st.bg);
+      else localStorage.removeItem(headBtnBgKey(f.key));
+      if (st.fg && st.fg.toLowerCase() !== HEAD_BTN_FG_DEFAULT) localStorage.setItem(headBtnFgKey(f.key), st.fg);
+      else localStorage.removeItem(headBtnFgKey(f.key));
+    }
+    applyHeadBtnColors();
+    mask.remove();
+    toast(t("设置已保存"));
+  };
+}
+
+async function openColorSettings(back) {
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   const row = (f, label) => `
@@ -7423,7 +7617,7 @@ async function openColorSettings() {
     </div>`;
   document.body.appendChild(mask);
 
-  mask.querySelector("#colorCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#colorCancel").onclick = () => { mask.remove(); (back || openSettings)(); };
   mask.querySelector("#colorReset").onclick = () => {
     for (const f of COLOR_FIELDS) {
       localStorage.removeItem(f.key);
@@ -7455,7 +7649,7 @@ function pairColorRowHtml(color, index) {
   </div>`;
 }
 
-async function openPairColorSettings() {
+async function openPairColorSettings(back) {
   let settings;
   try { settings = await getSettings(); } catch (e) { toast(e.message, true); return; }
   const pools = { render: pairPool("render"), input: pairPool("input") };
@@ -7558,7 +7752,7 @@ async function openPairColorSettings() {
       renderPool(clear.dataset.scope);
     }
   });
-  mask.querySelector("#pairColorCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#pairColorCancel").onclick = () => { mask.remove(); (back || openSettings)(); };
   mask.querySelector("#pairColorSave").onclick = async () => {
     for (const scope of ["render", "input"]) {
       if (pools[scope].length) localStorage.setItem(PAIR_POOL_KEY[scope], JSON.stringify(pools[scope]));
@@ -7593,7 +7787,7 @@ const MD_COLOR_LABELS = {
   "md-color-display-math": "展示公式",
 };
 
-function openMdColorSettings() {
+function openMdColorSettings(back) {
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   const rowHtml = (field) => `
@@ -7651,7 +7845,7 @@ function openMdColorSettings() {
       document.documentElement.style.setProperty(field.css, field.def);
     }
   };
-  mask.querySelector("#mdColorCancel").onclick = () => { applyMdColors(); mask.remove(); openSettings(); };
+  mask.querySelector("#mdColorCancel").onclick = () => { applyMdColors(); mask.remove(); (back || openSettings)(); };
   mask.querySelector("#mdColorSave").onclick = () => {
     for (const field of MD_COLOR_FIELDS) {
       if (!dirty.has(field.key)) continue;
@@ -7704,7 +7898,7 @@ const CHAT_ICON_CHOICES = (
   "🚀 🛰️ 🧭 🗺️ 🧲 ⏰ ⏳ 🔔 📣 💬 🗯️ ❤️ 🧡 💛 💚 💙 💜 🖤 🤍"
 ).split(/\s+/).filter(Boolean);
 
-/* ── 消息侧边线条设置（进阶设置 → 其他 的子菜单） ───────────────
+/* ── 消息侧边线条设置（各式颜色设置 的子菜单） ───────────────
    纯前端显示偏好（localStorage），与「字体颜色设置」同一套做法：
    保存后立即 applyMsgSideLine()，历史 / 流式 / 快照 / 编辑态共用 CSS 变量。 */
 async function openMsgSideLineSettings(back) {
@@ -8103,7 +8297,7 @@ async function openBrowserColorSettings(back) {
   };
 }
 
-async function openCardSettings() {
+async function openCardSettings(back) {
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   const colorRow = (f) => `
@@ -8121,7 +8315,7 @@ async function openCardSettings() {
     </div>`;
   mask.innerHTML = `
     <div class="modal card-set-modal" style="width:560px;max-height:82vh;overflow:auto;" data-modal-key="card">
-      <h3>🃏 ${t("Multi-Agent配置卡片 设置")}</h3>
+      <h3>🃏 ${t("Multi-Agent卡片样式设置")}</h3>
       <div class="muted" style="margin-bottom:4px;">${t("调整主界面 multi-agent 卡片的按钮配色 / 样式、绶带与背景，仅本机生效。")}</div>
       <div class="card-set-section">
         <div class="card-set-title">${t("按钮颜色")}</div>
@@ -8169,7 +8363,7 @@ async function openCardSettings() {
       </div>
     </div>`;
   document.body.appendChild(mask);
-  mask.querySelector("#cardCancel").onclick = () => { mask.remove(); openSettings(); };
+  mask.querySelector("#cardCancel").onclick = () => { mask.remove(); (back || openSettings)(); };
   mask.querySelectorAll("[data-reset]").forEach(btn => {
     btn.onclick = () => {
       const el = mask.querySelector("#" + btn.dataset.reset);
@@ -12849,13 +13043,13 @@ async function renderChatView() {
       <div class="chat-head-right">
       <span class="status-indicator" id="statusInd"></span>
       <span class="edit-mode-badge" id="editModeBadge" style="display:none;">✏️ ${t("编辑模式")}</span>
-      <button class="btn small" id="localPdfConvertBtn" style="display:none;" title="${t("选择一个本地 .pdf 文件，复用文件工具的 PDF→Markdown 转换（是否提取表格由「进阶设置 → 📄 PDF 表格提取」决定），保存在该 PDF 文件所在目录（同名 .md；已存在时另存为带时间戳的文件）。")}">📄 ${t("将本地PDF转换为md")}</button>
-      <button class="btn small" id="localMdConvertBtn" style="display:none;" title="${t("选择一个本地 .md 文件，用系统设置里的「HTML 转换配置表」把它转成可打印 HTML，保存在该 md 文件所在目录（同名 .html；已存在时另存为带时间戳的文件）。")}">🖨 ${t("将本地md转换为HTML")}</button>
-      <button class="btn small" id="editSessionPromptBtn" style="display:none;">📝 ${t("编辑会话常用prompt")}</button>
-      <button class="btn small" id="memoryStoreBtn" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>
-      <button class="btn small" id="delAllMsgBtn" title="${t("删除全部历史消息")}">🗑️ ${t("删除全部历史消息")}</button>
-      <button class="btn small" id="editModeBtn">✏️ ${t("进入编辑模式")}</button>
-      <button class="btn small" id="proactiveSummaryBtn" title="${t("主动全量总结")}">📝 ${t("主动全量总结")}</button>
+      <button class="btn small" id="localPdfConvertBtn" data-head-btn="local-pdf-convert" style="display:none;" title="${t("选择一个本地 .pdf 文件，复用文件工具的 PDF→Markdown 转换（是否提取表格由「进阶设置 → 📄 PDF 表格提取」决定），保存在该 PDF 文件所在目录（同名 .md；已存在时另存为带时间戳的文件）。")}">📄 ${t("将本地PDF转换为md")}</button>
+      <button class="btn small" id="localMdConvertBtn" data-head-btn="local-md-convert" style="display:none;" title="${t("选择一个本地 .md 文件，用系统设置里的「HTML 转换配置表」把它转成可打印 HTML，保存在该 md 文件所在目录（同名 .html；已存在时另存为带时间戳的文件）。")}">🖨 ${t("将本地md转换为HTML")}</button>
+      <button class="btn small" id="editSessionPromptBtn" data-head-btn="edit-session-prompt" style="display:none;">📝 ${t("编辑会话常用prompt")}</button>
+      <button class="btn small" id="memoryStoreBtn" data-head-btn="memory-store" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>
+      <button class="btn small" id="delAllMsgBtn" data-head-btn="del-all-msg" title="${t("删除全部历史消息")}">🗑️ ${t("删除全部历史消息")}</button>
+      <button class="btn small" id="editModeBtn" data-head-btn="edit-mode">✏️ ${t("进入编辑模式")}</button>
+      <button class="btn small" id="proactiveSummaryBtn" data-head-btn="proactive-summary" title="${t("主动全量总结")}">📝 ${t("主动全量总结")}</button>
       <div class="zoom-controls">
         <span class="zoom-btn" id="rZoomOut" title="${t("思考字号减小")}">−</span>
         <span class="zoom-label" id="rZoomLabel" title="${t("思考字号（相对正文）")}">🧠</span>
@@ -12868,9 +13062,9 @@ async function renderChatView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
-      <button class="btn small" id="chainExportBtn" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
-      <button class="btn small" id="msgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
-      <select id="subgraphSel" class="btn small" style="max-width:220px;${mainHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
+      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+      <button class="btn small" id="msgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
+      <select id="subgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${mainHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
       </div>
     </div>
     <div class="chat-body" id="chatBody">
@@ -12930,6 +13124,8 @@ async function renderChatView() {
   // 首帧就用缓存的设置画一次；之后由 browser-occupied 事件推送同步浏览器配色。
   applyChatNameWidthLayout();
   syncChatBrowserIndicators();
+  // 顶部按钮栏自定义配色（「各式颜色设置 → 顶部按钮栏颜色设置」，纯本机偏好）
+  applyHeadBtnColors();
 
   // 分屏相关（单会话时保持 null，不改变原有行为）
   let splitEl = null;
@@ -13035,10 +13231,10 @@ async function renderChatView() {
       </div>
       <div class="split-head-right">
         <span class="status-indicator" id="refStatusInd"></span>
-        <select id="refSubgraphSel" class="btn small" style="max-width:220px;${refHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
-        ${!sameStoreNs ? `<button class="btn small" id="refMemoryStoreBtn" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>` : ""}
-        <button class="btn small" id="refChainExportBtn" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
-        <button class="btn small" id="refMsgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
+        <select id="refSubgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${refHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
+        ${!sameStoreNs ? `<button class="btn small" id="refMemoryStoreBtn" data-head-btn="memory-store" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>` : ""}
+        <button class="btn small" id="refChainExportBtn" data-head-btn="chain-export" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+        <button class="btn small" id="refMsgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
       </div>`;
     refHead.addEventListener("mouseover", () => { chatHoverSide = "ref"; });
     refHead.addEventListener("pointerdown", () => { chatHoverSide = "ref"; }, true);
@@ -13189,6 +13385,8 @@ async function renderChatView() {
   // 设置异步就绪后再同步一次：避免首帧时还不知道「圆点开关 / 名称固定占比」。
   applyChatNameWidthLayout();
   syncChatBrowserIndicators();
+  // 分屏参考列的按钮是上面才创建的，这里再统一挂一次顶部按钮栏配色。
+  applyHeadBtnColors();
   // 「将本地PDF转换为md」「将本地md转换为HTML」两个按钮（都在「编辑会话常用prompt」
   // 左侧，PDF 按钮在 md 按钮左边）是否显示由系统设置决定；这里尽早显隐，避免等历史
   // 加载完才「跳出来」。
@@ -14790,7 +14988,7 @@ async function renderSnapshotView() {
       </div>
       <div class="chat-head-right">
       <span class="edit-mode-badge" id="editModeBadge" style="display:none;">✏️ ${t("编辑模式")}</span>
-      <button class="btn small" id="editModeBtn" style="display:none;">✏️ ${t("进入编辑模式")}</button>
+      <button class="btn small" id="editModeBtn" data-head-btn="edit-mode" style="display:none;">✏️ ${t("进入编辑模式")}</button>
       <div class="zoom-controls">
         <span class="zoom-btn" id="rZoomOut" title="${t("思考字号减小")}">−</span>
         <span class="zoom-label" id="rZoomLabel" title="${t("思考字号（相对正文）")}">🧠</span>
@@ -14803,9 +15001,9 @@ async function renderSnapshotView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
-      <button class="btn small" id="chainExportBtn" style="${(settingsCache && settingsCache.export_chain_html === false) ? "display:none;" : ""}" title="${t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
-      <button class="btn small" id="msgDirBtn" style="position:relative;">☰ ${t("消息目录")}</button>
-      <select id="subgraphSel" class="btn small" style="max-width:220px;"><option value="">${t("主会话")}</option></select>
+      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" style="${(settingsCache && settingsCache.export_chain_html === false) ? "display:none;" : ""}" title="${t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+      <button class="btn small" id="msgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
+      <select id="subgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;"><option value="">${t("主会话")}</option></select>
       </div>
     </div>
     <div class="chat-body" id="chatBody">
@@ -14814,6 +15012,7 @@ async function renderSnapshotView() {
 
   applyZoom();
   applyReasoningZoom();
+  applyHeadBtnColors();
   const zoomPctEl = $("#zoomPct");
   const updateZoomLabel = () => { if (zoomPctEl) zoomPctEl.textContent = zoomPct + "%"; };
   updateZoomLabel();
@@ -16301,6 +16500,7 @@ applyPairBold();
 applyMdColors();
 applyMsgSideLine();
 applyCardSettings();
+applyHeadBtnColors();
 render();
 startSessionPolling();
 document.addEventListener("visibilitychange", () => {

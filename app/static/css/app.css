@@ -233,6 +233,16 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
   justify-content: flex-end; gap: 8px 12px; flex: 1 1 0; min-width: 0;
 }
 .chat-head .thread-name { font-weight: 700; font-size: 16px; }
+/* ── 顶部按钮栏自定义配色（各式颜色设置 → 顶部按钮栏颜色设置）──────
+   每个按钮由 JS 把配色挂成内联自定义属性 --hb-bg / --hb-fg（视图重建后重挂）；
+   未设置时回退到原来的白底 / 文字色，零行为变化。底色由 JS 预先调淡成 rgba，
+   所以这里只管消费。edit-mode 排除 .btn-exit-edit：进入编辑模式后
+   该按钮交给「退出编辑模式按钮颜色」（--exit-edit-color）接管。 */
+.chat-head .btn[data-head-btn]:not(.btn-exit-edit),
+.split-head .btn[data-head-btn]:not(.btn-exit-edit) {
+  background: var(--hb-bg, var(--surface));
+  color: var(--hb-fg, var(--text));
+}
 /* ── 会话页顶栏：当前会话 ↔ 浏览器的颜色标识 ────────────────────
    与「会话选择」页同源配色：会话名整块加浅底（border_color 的 9% 透明度）+
    一圈同色淡描边，右侧放一个实心小圆点（text_color，太亮时自动压暗）。
@@ -829,6 +839,33 @@ html.pair-bold-input .edit-highlight .pair-sym {
   .browser-color-row { flex-wrap: wrap; }
   .browser-color-fields { flex-basis: 100%; }
   .browser-color-actions { margin-left: auto; }
+}
+
+/* ── 顶部按钮栏颜色设置（每按钮单独底色 + 字体颜色） ─────────────── */
+.head-btn-color-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.head-btn-color-row {
+  display: flex; align-items: center; gap: 8px 10px; padding: 6px 9px;
+  border: 1px solid var(--border); border-radius: 10px; background: #fbfbfd;
+  flex-wrap: wrap;
+}
+.head-btn-color-chip {
+  flex: 0 0 auto; min-width: 38px; height: 24px; border-radius: 6px;
+  border: 1px solid rgba(15, 23, 42, .18);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700;
+}
+.head-btn-color-name { flex: 1 1 150px; min-width: 120px; font-size: 13px; color: var(--text); }
+.head-btn-color-fields { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.head-btn-color-field { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.head-btn-color-field input[type="color"] {
+  width: 38px; height: 24px; padding: 0; border: 1px solid var(--border);
+  border-radius: 6px; background: none; cursor: pointer;
+}
+/* 底色为「无颜色」时把取色块调淡，和「无」按钮的禁用态一起提示当前没启用底色 */
+.head-btn-color-row.no-bg .head-btn-color-field input[data-field="bg"] { opacity: .4; }
+@media (max-width: 560px) {
+  .head-btn-color-row { align-items: flex-start; }
+  .head-btn-color-fields { flex-basis: 100%; }
 }
 
 /* ── 配对符号颜色设置（消息渲染池 / 输入栏编辑池） ───────────────── */
@@ -1580,7 +1617,7 @@ body.msg-drawer-resizing-bottom { cursor: row-resize; }
 /* ── 历史消息编辑模式 ──────────────────── */
 /* 进入编辑模式后，顶栏同一个按钮变成「退出编辑模式」（该模式唯一出口）。
    字号、字体、按钮尺寸全部不变；默认与编辑模式徽标一致的绿框、绿字、白底，
-   颜色可在「进阶设置 → 退出编辑模式按钮颜色」里自定义（--exit-edit-color）。 */
+   颜色可在「各式颜色设置 → 退出编辑模式按钮颜色」里自定义（--exit-edit-color）。 */
 .btn.btn-exit-edit,
 .btn.btn-exit-edit:hover {
   background: #fff;
