@@ -339,6 +339,55 @@ def _test_events():
     asyncio.run(run())
 
 
+def _test_tool_note_use(manager):
+    """LLM 工具调用结束即发布占用快照，不必等整轮 run 退出上下文。"""
+    import types
+
+    from app.services import browser_events
+
+    fake_deps = types.ModuleType("app.deps")
+    fake_deps.browser_session_manager = manager
+
+    class _ToolConfigStore:
+        def load(self, agent_id):
+            return Cfg("写作助手", 3)
+
+    fake_deps.config_store = _ToolConfigStore()
+    key = ("A", "会话即时")
+    port = 7201
+
+    async def run():
+        q = browser_events.bus.subscribe()
+        try:
+            with patch.dict(sys.modules, {"app.deps": fake_deps}):
+                with bs.use_browser_session(*key):
+                    ctrl = bs.current_browser_controller()
+                    path = ctrl.launcher.profile_provider()
+                    ctrl.launcher.port = port
+                    ctrl.launcher.process = FakeProc()
+                    (Path(path) / "DevToolsActivePort").write_text(
+                        f"{port}\n", encoding="utf-8"
+                    )
+                    LIVE_PORTS.add(port)
+                    # 档案已租下但浏览器按占用投影尚未 alive → 还不能着色。
+                    assert key not in manager.occupied_session_dict
+                    assert bs.note_current_browser_use() is True
+                    assert key in manager.occupied_session_dict
+                    await asyncio.sleep(0.02)
+                    assert not q.empty(), "占用快照应立即发布"
+                    event = q.get_nowait()
+                    assert event["type"] == "browser_occupied"
+                    assert any(
+                        item.get("agent_id") == key[0]
+                        and item.get("thread_id") == key[1]
+                        for item in event["occupied_session"]
+                    )
+        finally:
+            browser_events.bus.unsubscribe(q)
+
+    asyncio.run(run())
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         base = Path(td)
@@ -358,6 +407,7 @@ def main() -> int:
                     _test_exit_callback(manager, inst_a, inst_b)
                     _test_relinquish_takeover(manager)
                     _test_release(manager)
+                    _test_tool_note_use(manager)
                     assert manager.list_seq_browser_files  # 序列只增不删
                 finally:
                     manager.shutdown()

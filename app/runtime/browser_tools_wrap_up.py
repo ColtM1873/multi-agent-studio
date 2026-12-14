@@ -187,6 +187,16 @@ async def _wrap_up(sync_func , **kwargs) -> str:
             result = None
         bid065_trace.mark_elapsed("_wrap_up to_thread(sync_func)", _bid065_t0)  # BID065
 
+    # 工具调用一结束就同步「浏览器是否已成功启动」，立即发布占用快照。
+    # 不能只等 use_browser_session 的 finally：那是整轮 run 结束才触发，会让
+    # LLM 经工具打开的浏览器拖到任务完成才给会话列表 / 对话界面着色。
+    try:
+        from app.runtime.browser_sessions import note_current_browser_use
+
+        note_current_browser_use()
+    except Exception:  # noqa: BLE001
+        pass
+
     # make log_content , and result if error_text
 
     # 如果失败了，就没有必要mask

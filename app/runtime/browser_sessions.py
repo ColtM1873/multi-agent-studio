@@ -348,6 +348,28 @@ def current_browser_key() -> SessionKey | None:
     return _current_session_key.get()
 
 
+def note_current_browser_use() -> bool:
+    """同步当前上下文所属会话「浏览器是否已成功启动」。
+
+    每次浏览器工具调用结束时调用。占用投影（occupied_*）只在 ``alive`` 为真时
+    才包含该会话；而 ``use_browser_session`` 的 ``finally`` 只在整轮 run 结束时
+    才触发 ``note_use``，所以 LLM 经工具打开的浏览器若只依赖那里，会拖到任务
+    完成才着色。这里按工具调用粒度提前发布，保证与「打开浏览器」按钮同样即时。
+
+    没有会话上下文（旧单实例路径）时返回 False，不做任何事。
+    """
+    key = _current_session_key.get()
+    if not key:
+        return False
+    try:
+        from app.deps import browser_session_manager
+
+        browser_session_manager.note_use(key[0], key[1])
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # Manager
 # --------------------------------------------------------------------------- #
