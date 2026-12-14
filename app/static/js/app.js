@@ -2159,13 +2159,15 @@ function applyZoom() {
 }
 
 /* 缩放锚点：记录缩放前视口顶端的文本/元素位置，缩放后回滚使其仍停留在视口顶部，避免长内容乱跳 */
-function captureZoomAnchor() {
+function captureZoomAnchor(offsetX, offsetY) {
   const pane = $("#historyPane");
   if (!pane) return null;
   const rect = pane.getBoundingClientRect();
   if (rect.height < 8) return null;
-  const x = rect.left + 1;
-  const y = rect.top + 1;
+  // 命中点默认取面板左上角内侧 1px；会话宽度调整模式下左缘被拖动细线覆盖，
+  // 调用方可以传更大的偏移把命中点挪进内容区（ID140）。
+  const x = rect.left + (offsetX || 1);
+  const y = rect.top + (offsetY || 1);
   let range = null;
   if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
   else if (document.caretPositionFromPoint) {
@@ -4932,6 +4934,16 @@ function initChatWidthAdjust(opts) {
   let rightRatio = 0;
   let raf = 0;
   let ro = null;
+  // 窗口尺寸停止变化多久后应用（见 onResize）：拖窗口动画的每帧都应用，会在若干
+  // 「存过记录的尺寸」之间反复收窄 / 放开，看起来是连续跳，而且每帧都要做一次锚点采集。
+  let resizeTimer = 0;
+  const RESIZE_SETTLE_MS = 140;
+  // 方向三（resize 停止后再应用）的短路开关（ID141）：置 false 时回到「每帧应用」，
+  // 只保留方向二（阅读位置不变量）。实测「延迟应用」会留下可见残影，先短路方向三做对照；
+  // 恢复方向三只需把这里改回 true。
+  const RESIZE_DEFER_APPLY = false;
+  // 是否已经写过一次宽度样式：首帧必须写一次，之后「像素没变」就整段跳过（拖动时 pointermove 很密）。
+  let applied = false;
 
   const leftHandle = document.createElement("div");
   leftHandle.className = "chat-width-handle chat-width-handle-left";
@@ -4965,6 +4977,11 @@ function initChatWidthAdjust(opts) {
   const basePadRight = (() => {
     const v = parseFloat(getComputedStyle(historyPane).paddingRight);
     return isFinite(v) ? v : 22;
+  })();
+  // 顶部内边距：只用于把「字符级锚点」的命中点挪进内容区（见 captureReadingFast）。
+  const basePadTop = (() => {
+    const v = parseFloat(getComputedStyle(historyPane).paddingTop);
+    return isFinite(v) ? v : 18;
   })();
   const scrollbarWidth = () => Math.max(0, historyPane.offsetWidth - historyPane.clientWidth);
   // 最小渲染宽度 = 整个宽度的 5%（不允许收窄到 5% 以下；给两侧突出把手留空间）。
@@ -5005,14 +5022,60 @@ function initChatWidthAdjust(opts) {
     rightGrip.style.left = Math.round(cr - 22) + "px";
     rightGrip.style.top = gripTop + "px";
   };
-  const apply = (l, r) => {
+  /* 宽度变化时的「阅读位置不变量」（ID140）：宽度一改整篇就重新折行，而 scrollTop
+     只是像素滚距，所以必须自己把阅读位置拉回来。两档精度，都复用现成工具，不新造锚点：
+       - 低频（resize 结束后应用 / enter / 初始化）：capturePaneAnchor + restorePaneAnchor，
+         「视口第一行」语义锚点，自带 atBottom（贴底就仍贴底），精确到行，
+         代价是 O(文本节点数)；
+       - 高频（拖把手时 pointermove 很密）：captureZoomAnchor / restoreZoomAnchor，
+         一次命中测试（O(1)，不遍历 DOM），贴底判定自己算（与图钉同一 48px 语义）。
+     采集必须在写样式之前、恢复在写样式之后，中间不能插入任何异步。 */
+  const captureReading = () => capturePaneAnchor(historyPane);
+  const restoreReading = (anchor) => restorePaneAnchor(historyPane, anchor);
+  /* 字符级锚点（廉价）：在几个候选点里挑第一个「真正拿到文本节点 Range」的。
+     固定一个偏移点不保险——调整模式下面板左缘被拖动细线覆盖，而消息块自带
+     border-left + padding-left 缩进，命中点落在这段空白里时 caretRangeFromPoint
+     会返回元素级锚点（beforeTop === afterTop，补偿恒为 0）。
+     最多 4 次命中测试，仍是 O(1)；全都没拿到文本就返回 null（不补偿，好过乱跳）。 */
+  const captureCharAnchor = () => {
+    const rect = historyPane.getBoundingClientRect();
+    if (rect.height < 8) return null;
+    const pts = [
+      [1, 1],                                          // 面板左上角内侧：非调整模式下浏览器吸附到第一行文字
+      [basePadLeft + 6, basePadTop + 6],               // 调整模式：避开覆盖在面板左缘的拖动细线
+      [basePadLeft + 24, basePadTop + 8],              // 再往右：跳过消息块的 border + padding 缩进
+      [Math.round(rect.width / 2), basePadTop + 8],    // 兜底：水平中线
+    ];
+    for (let i = 0; i < pts.length; i++) {
+      const a = captureZoomAnchor(pts[i][0], pts[i][1]);
+      if (a && a.range) return a;
+    }
+    return null;
+  };
+  const captureReadingFast = () => {
+    const atBottom = historyPane.scrollHeight - historyPane.scrollTop - historyPane.clientHeight < 48;
+    if (atBottom) return { atBottom: true, anchor: null };
+    return { atBottom: false, anchor: captureCharAnchor() };
+  };
+  const restoreReadingFast = (reading) => {
+    if (!reading || disposed || !historyPane.isConnected) return;
+    if (reading.atBottom) { historyPane.scrollTop = historyPane.scrollHeight; return; }
+    restoreZoomAnchor(reading.anchor);
+  };
+  const apply = (l, r, fast) => {
     if (disposed) return;
     const c = clampInsets(l, r);
-    leftPx = Math.round(c.l);
-    rightPx = Math.round(c.r);
+    const nextLeft = Math.round(c.l);
+    const nextRight = Math.round(c.r);
+    // 像素没变就什么都不用做：拖动把手时 pointermove 很密，避免无意义的重排与锚点采集。
+    if (applied && nextLeft === leftPx && nextRight === rightPx) { layoutHandles(); return; }
+    leftPx = nextLeft;
+    rightPx = nextRight;
+    applied = true;
     const w = chatBody.clientWidth || 0;
     leftRatio = w ? leftPx / w : 0;
     rightRatio = w ? rightPx / w : 0;
+    const reading = fast ? captureReadingFast() : captureReading();
     historyPane.style.marginLeft = leftPx + "px";
     // 右边界：只把内容通过 padding-right 收窄，元素右缘不动 → 滚动条 / 图钉不跟着动。
     historyPane.style.marginRight = "";
@@ -5028,12 +5091,14 @@ function initChatWidthAdjust(opts) {
       g.style.marginRight = "";
     }
     layoutHandles();
+    if (fast) restoreReadingFast(reading); else restoreReading(reading);
   };
-  const applyForWindow = () => {
+  const applyForWindow = (fast) => {
     const w = chatBody.clientWidth || 0;
     const saved = readChatWidthAdjustForWindow();
-    if (saved) apply(saved.l * w, saved.r * w);
-    else apply(0, 0);
+    // fast 只由「resize 每帧」路径传入：每帧做语义锚点（O(文本节点数)）会卡，改用廉价字符锚点。
+    if (saved) apply(saved.l * w, saved.r * w, fast);
+    else apply(0, 0, fast);
   };
   const saveCurrent = () => saveChatWidthAdjustForWindow(leftRatio, rightRatio);
 
@@ -5057,6 +5122,8 @@ function initChatWidthAdjust(opts) {
   };
   const enter = () => {
     if (disposed || adjusting) return;
+    // 挂起的「resize 停止后再应用」不再需要：这里会立刻应用一次。
+    if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = 0; }
     // 窗口大小可能变了：进入时先按当前窗口大小的记录复位一次。
     applyForWindow();
     // 消息目录抽屉是 fixed 浮层，调整宽度时先收起，避免遮挡拖动线。
@@ -5065,6 +5132,8 @@ function initChatWidthAdjust(opts) {
   };
   const exit = (save) => {
     if (!adjusting) return;
+    // 挂起的「resize 停止后再应用」一并取消：退出时已经按当前尺寸保存过了。
+    if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = 0; }
     setAdjusting(false);
     if (save !== false) saveCurrent();
   };
@@ -5088,10 +5157,10 @@ function initChatWidthAdjust(opts) {
         const x = e2.clientX - rect.left - grabOffset;
         if (side === "left") {
           const L = Math.max(0, Math.min(x, Math.max(0, avail - rightPx)));
-          apply(L, rightPx);
+          apply(L, rightPx, true);
         } else {
           const R = Math.max(0, Math.min(w - sw - basePadRight - x, Math.max(0, avail - leftPx)));
-          apply(leftPx, R);
+          apply(leftPx, R, true);
         }
       };
       const onUp = () => {
@@ -5113,14 +5182,37 @@ function initChatWidthAdjust(opts) {
 
   const onResize = () => {
     if (disposed) return;
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
+    if (adjusting) {
+      // 调整模式：窗口变了要立刻重新夹取，否则线 / 把手会越界。保留每帧（rAF）处理。
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (disposed) return;
+        // 窗口动画期间可能夹取宽度：用廉价锚点，避免每帧全篇扫描。
+        apply(leftPx, rightPx, true);
+      });
+      return;
+    }
+    // 方向三已短路（RESIZE_DEFER_APPLY=false）：回到「每帧应用」，与改动前一致；
+    // 但每帧都做语义锚点会卡，所以这条路径用廉价锚点（行级精度），方向二仍然生效。
+    if (!RESIZE_DEFER_APPLY) {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (disposed) return;
+        applyForWindow(true);
+      });
+      return;
+    }
+    // 方向三：等窗口尺寸停下来再一次性应用（ID140）。
+    // 拖窗口动画期间每帧都应用的话，会在若干个「存过记录的尺寸」之间反复收窄 / 放开，
+    // 看起来就是连续跳；静默 RESIZE_SETTLE_MS 之后一次到位（应用本身在同一帧内完成）。
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
       if (disposed) return;
-      // 调整中保持当前像素（只重新夹取，防窗口变小后越界）；否则按新窗口大小的记录复位。
-      if (adjusting) apply(leftPx, rightPx);
-      else applyForWindow();
-    });
+      applyForWindow();
+    }, RESIZE_SETTLE_MS);
   };
   const onVisibility = () => {
     // WebView2 关闭窗口（隐藏到托盘）时页面仍存活，只能靠可见性感知：
@@ -5152,6 +5244,7 @@ function initChatWidthAdjust(opts) {
       if (adjusting) { setAdjusting(false); saveCurrent(); }
       disposed = true;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = 0; }
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
