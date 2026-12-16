@@ -741,7 +741,14 @@ html.pair-bold-input .edit-highlight .pair-sym {
 .migration-source-actions { margin-top: 8px; display: flex; justify-content: flex-end; }
 
 /* ── 运行状态指示 ───────────────────────── */
-.status-indicator { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-muted); }
+/* 固定宽度由 JS 按当前语言下最宽的主 agent 状态文案量测后写入 --status-indicator-width；
+   空闲时也保留，避免右组（右侧按钮栏）因状态文案长短变化而反复折行。
+   max-width:100% 是极窄窗口 / 窄分栏的兜底：被夹窄后由 JS 把超长文案改为滚动。 */
+.status-indicator {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-muted);
+  width: var(--status-indicator-width, auto); max-width: 100%;
+  flex: 0 0 auto; white-space: nowrap;
+}
 
 /* ── 完成气泡 ───────────────────────────── */
 .done-bubble {
@@ -1380,6 +1387,28 @@ body.msg-drawer-resizing-bottom { cursor: row-resize; }
 .status-dot.loading { background: #94a3b8; animation: pulse 1s infinite; }
 .status-dot.waiting { background: #f59e0b; animation: pulse 1s infinite; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+/* 子 agent 文案超过主 agent 基准宽度时的循环滚动（仿会话列表「正在进行」走马灯）：
+   视口固定、状态点不动，只滚动文本；JS 复制一份文本并写入实际位移与时长。 */
+.status-text-viewport {
+  display: block; flex: 1 1 0; min-width: 0;
+  overflow: hidden; white-space: nowrap;
+}
+.status-text-track {
+  display: inline-flex; align-items: center; gap: 16px;
+  white-space: nowrap;
+}
+.status-label { display: inline-block; flex: 0 0 auto; white-space: nowrap; }
+.status-indicator.is-scrolling .status-text-track {
+  animation: status-text-marquee var(--status-shift-ms, 4000ms) linear infinite;
+  will-change: transform;
+}
+@keyframes status-text-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--status-scroll-x, -100%)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-indicator.is-scrolling .status-text-track { animation: none; }
+}
 
 /* ── 模型下载进度横幅 ───────────────────── */
 .dl-banner {

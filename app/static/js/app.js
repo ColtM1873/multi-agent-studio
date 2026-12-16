@@ -5628,6 +5628,8 @@ function bindBack(cb) { const b = $("#backBtn"); if (b) b.onclick = cb; }
 function render() {
   // 离开聊天视图/重建视图：清掉宽度调整控制器（在调整中会先保存当前窗口大小的比例）。
   if (chatWidthCtl) { try { chatWidthCtl.dispose(); } catch (e) { /* ignore */ } chatWidthCtl = null; }
+  // 聊天页状态栏的宽度观察器随旧 DOM 一起回收，避免 observer 继续持有已脱离文档的节点。
+  disconnectStatusResizeObservers();
   // ID138：视图重建时解绑浏览器事件监听，避免旧闭包继续更新已经脱离文档的 DOM。
   if (chatBrowserAbort) { try { chatBrowserAbort.abort(); } catch (e) { /* ignore */ } chatBrowserAbort = null; }
   if (threadsBrowserAbort) { try { threadsBrowserAbort.abort(); } catch (e) { /* ignore */ } threadsBrowserAbort = null; }
@@ -11045,16 +11047,168 @@ const PHASE_TEMPLATES = {
   tool_wait: "{actor} 等待工具执行完毕",
 };
 
+/* 状态栏固定宽度基准：当前语言下「主 agent 五个阶段文案 + loading/waiting」里最宽的一条。
+   宽度按真实 DOM 量测（含状态点与间距），中英文、主列/分屏字号变化后自动失效重算。
+   固定宽度让右侧按钮栏不会因为播报文案长短变化而重新折行；空闲时也保留这段宽度。 */
+const STATUS_BENCHMARK_MODES = [...Object.keys(PHASE_TEMPLATES), "loading", "waiting"];
+const statusWidthCache = new Map();
+
+function statusLabelText(mode, actor) {
+  if (PHASE_TEMPLATES[mode]) {
+    return t(PHASE_TEMPLATES[mode]).replace("{actor}", actor || t("主 agent"));
+  }
+  if (mode === "loading") return t("加载Embedding模型中");
+  if (mode === "waiting") return t("等待确认…");
+  return "";
+}
+
+function measureStatusLabel(ind, mode, label) {
+  const parent = (ind && ind.parentElement) || document.body || document.documentElement;
+  const measure = document.createElement("span");
+  measure.className = "status-indicator " + mode;
+  measure.setAttribute("aria-hidden", "true");
+  measure.style.position = "fixed";
+  measure.style.left = "-99999px";
+  measure.style.top = "0";
+  measure.style.visibility = "hidden";
+  measure.style.pointerEvents = "none";
+  measure.style.width = "auto";
+  measure.style.maxWidth = "none";
+  measure.style.whiteSpace = "nowrap";
+  measure.style.zIndex = "-1";
+  const dot = document.createElement("span");
+  dot.className = "status-dot " + mode;
+  const text = document.createElement("span");
+  text.className = "status-label";
+  text.textContent = label;
+  measure.appendChild(dot);
+  measure.appendChild(text);
+  parent.appendChild(measure);
+  const width = measure.getBoundingClientRect().width;
+  measure.remove();
+  return width;
+}
+
+function statusBenchmarkWidth(ind) {
+  const cs = getComputedStyle(ind);
+  const pcs = ind.parentElement ? getComputedStyle(ind.parentElement) : null;
+  const key = [
+    lang,
+    cs.fontSize,
+    cs.fontFamily,
+    cs.fontStyle,
+    cs.letterSpacing,
+    pcs ? pcs.fontWeight : "",
+  ].join("\u0001");
+  const cached = statusWidthCache.get(key);
+  if (cached != null) return cached;
+  const mainActor = t("主 agent");
+  let max = 0;
+  STATUS_BENCHMARK_MODES.forEach((mode) => {
+    max = Math.max(max, measureStatusLabel(ind, mode, statusLabelText(mode, mainActor)));
+  });
+  if (!(max > 0)) return 0;  // 不在布局中（隐藏/尚未挂载）时先不缓存
+  const width = Math.ceil(max) + 2;  // 亚像素余量，避免主 agent 文案因取整触发滚动
+  statusWidthCache.set(key, width);
+  return width;
+}
+
+function ensureStatusResizeObserver(ind) {
+  if (!ind || typeof ResizeObserver === "undefined" || ind._statusResizeObserver) return;
+  const ro = new ResizeObserver(() => syncStatusIndicatorOverflow(ind));
+  ro.observe(ind);
+  ind._statusResizeObserver = ro;
+}
+
+function applyStatusIndicatorWidth(ind) {
+  if (!ind) return;
+  const width = statusBenchmarkWidth(ind);
+  if (width > 0) ind.style.setProperty("--status-indicator-width", width + "px");
+  ensureStatusResizeObserver(ind);
+}
+
+function clearStatusDuplicateLabels(track) {
+  if (!track) return;
+  track.querySelectorAll(".status-label").forEach((el, i) => { if (i > 0) el.remove(); });
+}
+
+/* 文本实际宽度超过固定视口时，复制一份文本并启用循环平移；否则保持静态。
+   窗口/分栏宽度变化由 ResizeObserver 触发重算（例如极窄窗口下基准宽度被 max-width 夹小）。 */
+function syncStatusIndicatorOverflow(ind) {
+  if (!ind) return;
+  const viewport = ind.querySelector(".status-text-viewport");
+  const track = ind.querySelector(".status-text-track");
+  const first = track && track.querySelector(".status-label");
+  if (!viewport || !track || !first) {
+    ind.classList.remove("is-scrolling");
+    ind.removeAttribute("title");
+    if (track) clearStatusDuplicateLabels(track);
+    return;
+  }
+  const avail = viewport.clientWidth;
+  if (!avail) return;  // 尚未参与布局，等首次有宽度时再由 ResizeObserver 同步
+  const labelWidth = first.getBoundingClientRect().width;
+  const overflow = labelWidth > avail + 0.5;
+  clearStatusDuplicateLabels(track);
+  if (!overflow) {
+    ind.classList.remove("is-scrolling");
+    ind.removeAttribute("title");
+    track.style.removeProperty("--status-shift-ms");
+    track.style.removeProperty("--status-scroll-x");
+    return;
+  }
+  const gapRaw = getComputedStyle(track).columnGap || getComputedStyle(track).gap;
+  const gap = parseFloat(gapRaw) || 0;
+  const clone = first.cloneNode(true);
+  clone.setAttribute("aria-hidden", "true");
+  track.appendChild(clone);
+  ind.title = first.textContent;
+  track.style.setProperty("--status-shift-ms",
+    Math.round(Math.max(2400, Math.min(14000, ((labelWidth + gap) / 40) * 1000))) + "ms");
+  track.style.setProperty("--status-scroll-x", (-(labelWidth + gap)).toFixed(2) + "px");
+  ind.classList.add("is-scrolling");
+}
+
+function disconnectStatusResizeObservers() {
+  ["#statusInd", "#refStatusInd"].forEach((sel) => {
+    const ind = $(sel);
+    if (!ind) return;
+    try { if (ind._statusResizeObserver) ind._statusResizeObserver.disconnect(); } catch (e) { /* ignore */ }
+    ind._statusResizeObserver = null;
+  });
+}
+
 function setStatusIndicatorEl(ind, mode, actor) {
   if (!ind) return;
-  if (PHASE_TEMPLATES[mode]) {
-    ind.className = "status-indicator " + mode;
-    const label = t(PHASE_TEMPLATES[mode]).replace("{actor}", esc(actor || t("主 agent")));
-    ind.innerHTML = `<span class="status-dot ${mode}"></span>${label}`;
+  applyStatusIndicatorWidth(ind);
+  const label = statusLabelText(mode, actor);
+  if (ind._statusRenderedMode === mode && ind._statusRenderedLabel === label) {
+    syncStatusIndicatorOverflow(ind);
+    return;
   }
-  else if (mode === "loading") { ind.className = "status-indicator loading"; ind.innerHTML = `<span class="status-dot loading"></span>${t("加载Embedding模型中")}`; }
-  else if (mode === "waiting") { ind.className = "status-indicator waiting"; ind.innerHTML = `<span class="status-dot waiting"></span>${t("等待确认…")}`; }
-  else { ind.className = "status-indicator"; ind.innerHTML = ""; }
+  ind._statusRenderedMode = mode;
+  ind._statusRenderedLabel = label;
+  if (!label) {
+    ind.className = "status-indicator";
+    ind.removeAttribute("title");
+    ind.replaceChildren();
+    ind.classList.remove("is-scrolling");
+    return;
+  }
+  ind.className = "status-indicator " + mode;
+  const dot = document.createElement("span");
+  dot.className = "status-dot " + mode;
+  const viewport = document.createElement("span");
+  viewport.className = "status-text-viewport";
+  const track = document.createElement("span");
+  track.className = "status-text-track";
+  const labelEl = document.createElement("span");
+  labelEl.className = "status-label";
+  labelEl.textContent = label;
+  track.appendChild(labelEl);
+  viewport.appendChild(track);
+  ind.replaceChildren(dot, viewport);
+  syncStatusIndicatorOverflow(ind);
 }
 function setStatusIndicator(mode, actor) {
   statusMode = mode;
@@ -13029,6 +13183,8 @@ async function renderChatView() {
     try { prevMsgInput._msgHighlightObserver.disconnect(); } catch (e) { /* ignore */ }
     prevMsgInput._msgHighlightObserver = null;
   }
+  // 直接重渲染（如切换子会话）也要回收旧状态栏的宽度观察器。
+  disconnectStatusResizeObservers();
   // 直接重渲染（如切换子会话）也要先清掉列内查找栏/高亮，否则会残留在旧 DOM 的引用上。
   findCloseAll();
   modalGeomScope = "";
@@ -13217,6 +13373,8 @@ async function renderChatView() {
   // 首帧就用缓存的设置画一次；之后由 browser-occupied 事件推送同步浏览器配色。
   applyChatNameWidthLayout();
   syncChatBrowserIndicators();
+  // 首帧先按当前语言量好状态栏固定宽度（空闲也保留），避免任务开始/结束时按钮跳一下。
+  applyStatusIndicatorWidth($("#statusInd"));
   // 顶部按钮栏自定义配色（「各式颜色设置 → 顶部按钮栏颜色设置」，纯本机偏好）
   applyHeadBtnColors();
 
@@ -13335,6 +13493,8 @@ async function renderChatView() {
     // 参考列自己的浏览器颜色标识（与主列同源、各自按 (agent_id, thread_id) 取色）。
     applyChatNameWidthLayout();
     syncChatBrowserIndicators();
+    // 参考列状态栏共用同一套固定宽度逻辑（按分屏字号 12px 量测）。
+    applyStatusIndicatorWidth($("#refStatusInd"));
     refSubgraphSel = $("#refSubgraphSel");
 
     // 极窄列（2:8）下按钮组会横向溢出到会话名上：按实际列宽切换「上下两行」布局。
