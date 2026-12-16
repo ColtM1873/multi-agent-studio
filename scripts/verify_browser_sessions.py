@@ -339,53 +339,85 @@ def _test_events():
     asyncio.run(run())
 
 
-def _test_tool_note_use(manager):
-    """LLM 工具调用结束即发布占用快照，不必等整轮 run 退出上下文。"""
-    import types
-
+def _test_browser_ready_callback(manager):
+    """浏览器连接就绪回调立即发布占用快照（不等工具调用 / 整轮 run 结束）。"""
     from app.services import browser_events
 
-    fake_deps = types.ModuleType("app.deps")
-    fake_deps.browser_session_manager = manager
-
-    class _ToolConfigStore:
-        def load(self, agent_id):
-            return Cfg("写作助手", 3)
-
-    fake_deps.config_store = _ToolConfigStore()
     key = ("A", "会话即时")
     port = 7201
 
     async def run():
         q = browser_events.bus.subscribe()
         try:
-            with patch.dict(sys.modules, {"app.deps": fake_deps}):
-                with bs.use_browser_session(*key):
-                    ctrl = bs.current_browser_controller()
-                    path = ctrl.launcher.profile_provider()
-                    ctrl.launcher.port = port
-                    ctrl.launcher.process = FakeProc()
-                    (Path(path) / "DevToolsActivePort").write_text(
-                        f"{port}\n", encoding="utf-8"
-                    )
-                    LIVE_PORTS.add(port)
-                    # 档案已租下但浏览器按占用投影尚未 alive → 还不能着色。
-                    assert key not in manager.occupied_session_dict
-                    assert bs.note_current_browser_use() is True
-                    assert key in manager.occupied_session_dict
-                    await asyncio.sleep(0.02)
-                    assert not q.empty(), "占用快照应立即发布"
-                    event = q.get_nowait()
-                    assert event["type"] == "browser_occupied"
-                    assert any(
-                        item.get("agent_id") == key[0]
-                        and item.get("thread_id") == key[1]
-                        for item in event["occupied_session"]
-                    )
+            session = manager.get(*key)
+            ctrl = session.controller
+            assert callable(getattr(ctrl, "on_browser_connected", None))
+            path = ctrl.launcher.profile_provider()
+            ctrl.launcher.port = port
+            ctrl.launcher.process = FakeProc()
+            (Path(path) / "DevToolsActivePort").write_text(
+                f"{port}\n", encoding="utf-8"
+            )
+            LIVE_PORTS.add(port)
+            # 档案已租下但浏览器按占用投影尚未 alive → 还不能着色。
+            assert key not in manager.occupied_session_dict
+            ctrl.on_browser_connected()  # 模拟 ensure_connected 成功后的通知
+            inst = manager.peek(*key)
+            assert inst is not None and inst.alive
+            assert key in manager.occupied_session_dict
+            await asyncio.sleep(0.02)
+            assert not q.empty(), "浏览器就绪后应立即发布占用快照"
+            event = q.get_nowait()
+            assert event["type"] == "browser_occupied"
+            assert any(
+                item.get("agent_id") == key[0]
+                and item.get("thread_id") == key[1]
+                for item in event["occupied_session"]
+            )
         finally:
             browser_events.bus.unsubscribe(q)
 
     asyncio.run(run())
+
+
+def _test_controller_connect_hook():
+    """controller 建立连接后调用 on_browser_connected，已连接快速路径不重复调用。"""
+    from browser_agent.controller import BrowserController
+
+    class _Launcher:
+        port = 7401
+        process = FakeProc()
+
+        def ensure_browser(self):
+            return {
+                "port": 7401,
+                "cdp_url": "http://127.0.0.1:7401/",
+                "ws_url": "ws://127.0.0.1:7401/devtools/browser/fake",
+            }
+
+    class _CDP:
+        def __init__(self, ws_url, command_timeout=None):
+            self.ws_url = ws_url
+
+        def send(self, *args, **kwargs):
+            return {}
+
+        def refresh_targets(self, *args, **kwargs):
+            return [{"type": "page", "targetId": "t1", "url": "about:blank"}]
+
+        def close(self):
+            pass
+
+    ctrl = BrowserController(launcher=_Launcher())
+    calls = []
+    ctrl.on_browser_connected = lambda: calls.append("connected")
+    with patch("browser_agent.controller.CDPClient", _CDP), patch.object(
+        ctrl, "_sync_studio_marker", lambda *a, **k: None
+    ):
+        ctrl.ensure_connected()
+        assert calls == ["connected"]
+        ctrl.ensure_connected()
+        assert calls == ["connected"], "已连接快速路径不应重复触发"
 
 
 def main() -> int:
@@ -407,7 +439,7 @@ def main() -> int:
                     _test_exit_callback(manager, inst_a, inst_b)
                     _test_relinquish_takeover(manager)
                     _test_release(manager)
-                    _test_tool_note_use(manager)
+                    _test_browser_ready_callback(manager)
                     assert manager.list_seq_browser_files  # 序列只增不删
                 finally:
                     manager.shutdown()
@@ -417,6 +449,7 @@ def main() -> int:
                 _test_migration(base)
 
             _test_events()
+            _test_controller_connect_hook()
         finally:
             bs.ROOT = old_root
 

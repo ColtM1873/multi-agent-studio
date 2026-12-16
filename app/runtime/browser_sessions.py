@@ -348,28 +348,6 @@ def current_browser_key() -> SessionKey | None:
     return _current_session_key.get()
 
 
-def note_current_browser_use() -> bool:
-    """同步当前上下文所属会话「浏览器是否已成功启动」。
-
-    每次浏览器工具调用结束时调用。占用投影（occupied_*）只在 ``alive`` 为真时
-    才包含该会话；而 ``use_browser_session`` 的 ``finally`` 只在整轮 run 结束时
-    才触发 ``note_use``，所以 LLM 经工具打开的浏览器若只依赖那里，会拖到任务
-    完成才着色。这里按工具调用粒度提前发布，保证与「打开浏览器」按钮同样即时。
-
-    没有会话上下文（旧单实例路径）时返回 False，不做任何事。
-    """
-    key = _current_session_key.get()
-    if not key:
-        return False
-    try:
-        from app.deps import browser_session_manager
-
-        browser_session_manager.note_use(key[0], key[1])
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-
-
 # --------------------------------------------------------------------------- #
 # Manager
 # --------------------------------------------------------------------------- #
@@ -897,6 +875,9 @@ class BrowserSessionManager:
         controller.tab_limit_override = self._tab_limit_for(agent_id)
         launcher.profile_provider = lambda: self._acquire_browser_file(key, controller)
         launcher.theme_provider = lambda: self._theme_for(key)
+        # 浏览器真正启动/重连成功时立刻发布占用快照（与手动「打开浏览器」同一时间点），
+        # 不依赖浏览器工具调用或整轮 run 结束时的 note_use 兜底。
+        controller.on_browser_connected = lambda: self._note_connected(key, controller)
         return controller
 
     def _ensure_controller_locked(self, inst: BrowserFileInstance) -> None:
@@ -910,6 +891,9 @@ class BrowserSessionManager:
         # 已占用：provider 直接返回本档案，绝不分配别的档案。
         launcher.profile_provider = lambda: str(target)
         launcher.theme_provider = lambda: inst.colour_assigned
+        key = inst.obw
+        if key:
+            controller.on_browser_connected = lambda: self._note_connected(key, controller)
         inst.controller = controller
 
     def _acquire_browser_file(
@@ -982,7 +966,12 @@ class BrowserSessionManager:
         return None
 
     def note_use(self, agent_id: str, thread_id: str) -> None:
-        """一次工具调用结束后同步「浏览器是否已成功启动」。"""
+        """同步「浏览器是否已成功启动」。
+
+        正常打开路径由 ``BrowserController.on_browser_connected`` 在启动/重连完成时
+        立即调用；本轮 run 结束时 ``use_browser_session`` 的 finally 仍会调用一次，
+        作为失败回滚与复用路径的兜底（已 alive 时不重复发布）。
+        """
         key = (agent_id, thread_id)
         with self._lock:
             inst = self._find_occupied_locked(key)
@@ -1001,6 +990,18 @@ class BrowserSessionManager:
         proc = getattr(launcher, "process", None) if launcher is not None else None
         if proc is None or proc.poll() is not None:
             self.abort_open(agent_id, thread_id)
+
+    def _note_connected(self, key: SessionKey, controller: BrowserController) -> None:
+        """controller 连上浏览器后立即发布占用快照。
+
+        只承认当前仍由这个 controller 持有的会话，避免已放弃/被替换的旧
+        controller 迟到回调影响同一会话的新浏览器。
+        """
+        with self._lock:
+            inst = self._find_occupied_locked(key)
+            if inst is None or inst.controller is not controller:
+                return
+        self.note_use(*key)
 
     def abort_open(self, agent_id: str, thread_id: str) -> bool:
         """打开失败/异常时把“租下但没启动成功”的档案放回 free。"""

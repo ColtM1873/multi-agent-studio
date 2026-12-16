@@ -479,6 +479,10 @@ class BrowserController:
 
     def __init__(self, launcher: Optional[BrowserLauncher] = None) -> None:
         self.launcher = launcher or BrowserLauncher()
+        # 浏览器启动/重连完成后的通知钩子（app 层可挂上占用快照发布）。
+        # 放在 ensure_connected 成功之后、任何页面工具动作之前触发，避免颜色
+        # 等到整次工具调用（导航 / 抓取 / 判稳）结束才出现。
+        self.on_browser_connected = None
         # ID91：按会话隔离时，本 controller 所属 multi-agent 的标签页上限。
         # 标签页 LRU 仍是「一个浏览器进程一张表」；这里只覆盖上限这个标量。
         self.tab_limit_override: Optional[int] = None
@@ -617,6 +621,17 @@ class BrowserController:
             self._seed_tab_lru(targets)  # BID086
             self._sync_studio_marker(targets)
             bid065_trace.mark_elapsed("controller.ensure_connected TOTAL(重建)", _bid065_t0)  # BID065
+        self._notify_browser_connected()
+
+    def _notify_browser_connected(self) -> None:
+        """连接建立成功后通知 app 层；回调失败不能影响浏览器工具本身。"""
+        callback = self.on_browser_connected
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # noqa: BLE001
+            logger.exception("浏览器就绪回调执行失败")
 
     def _mark_studio_target(self, target_id: str) -> None:
         if self.client is None or not studio_marker.title_marker_enabled():  # BID112
