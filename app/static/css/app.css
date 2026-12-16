@@ -247,12 +247,14 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
    与「会话选择」页同源配色：会话名整块加浅底（border_color 的 9% 透明度）+
    一圈同色淡描边，右侧放一个实心小圆点（text_color，太亮时自动压暗）。
    相比最初的双环方案整体更克制：外环交给底色/描边表达，不再抢内容区的注意力。
-   浏览器没打开时后端不下发配色，JS 会摘掉 .has-browser，外观与原来完全一致。
-   负 margin + 等量 padding 让文字位置不因这块背景而移动。 */
+   浏览器没打开时后端不下发配色，JS 会摘掉 .has-browser，底色与描边恢复为无。
+   左侧偏移：底色块只比文字再向左扩 4px（左侧内边距 8px + 负 margin -4px），
+   文字因此比顶栏默认内边距右移 4px，底色块左缘也比旧版（10px / -10px）右移 6px，
+   让左侧留白与顶栏、历史消息区基本对齐。 */
 .chat-head-session {
   border-radius: 10px;
-  padding: 4px 10px;
-  margin-left: -10px;
+  padding: 4px 10px 4px 8px;
+  margin-left: -4px;
   transition: background .15s ease, box-shadow .15s ease;
 }
 /* 图标与文字块之间的间距固定 6px（单会话 / 分屏都覆盖各自默认的 12/10px）。 */
