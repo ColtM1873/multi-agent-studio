@@ -6,12 +6,10 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.deps import chat_manager
 from app.services.messages_json import message_to_dict
-from app.services import thread_names
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +18,6 @@ router = APIRouter(prefix="/api/agents/{agent_id}/threads", tags=["threads"])
 
 class CreateThreadBody(BaseModel):
     thread_id: str
-
-
-class RenameThreadBody(BaseModel):
-    display_name: str = ""
 
 
 class RetractBody(BaseModel):
@@ -57,66 +51,8 @@ async def create_thread(agent_id: str, body: CreateThreadBody):
     thread_id = body.thread_id.strip()
     if not thread_id:
         raise HTTPException(status_code=400, detail="会话名称不能为空")
-    async with thread_names.agent_name_lock(agent_id):
-        threads = await chat_manager.list_threads(agent_id)
-        conflict = thread_names.create_conflict(threads, thread_id)
-        if conflict["actual_taken"] or conflict["display_name_taken"]:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": thread_names.create_conflict_message(thread_id, conflict),
-                    "code": "thread_name_conflict",
-                    "data": conflict,
-                },
-            )
-        await chat_manager.register_thread(agent_id, thread_id)
+    await chat_manager.register_thread(agent_id, thread_id)
     return {"ok": True, "thread_id": thread_id}
-
-
-@router.post("/{thread_id}/rename")
-async def rename_thread(agent_id: str, thread_id: str, body: RenameThreadBody):
-    """修改会话显示名（ID145：SQL 元数据 thread_meta.display_name，不再存本机字典）。"""
-    _load(agent_id)
-    async with thread_names.agent_name_lock(agent_id):
-        threads = await chat_manager.list_threads(agent_id)
-        current = next(
-            (t for t in threads if str(t.get("thread_id") or "") == thread_id), None
-        )
-        if current is None:
-            raise HTTPException(status_code=404, detail="会话不存在")
-        name = str(body.display_name or "").strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="会话显示名称不能为空")
-        current_display = thread_names.effective_display_name(current)
-        if name == current_display:
-            return {"ok": True, "thread_id": thread_id, "display_name": current_display}
-        err_code, err_msg = thread_names.validate_new_display_name(name)
-        if err_code:
-            return JSONResponse(
-                status_code=400, content={"detail": err_msg, "code": err_code}
-            )
-        conflict = thread_names.rename_conflict(threads, thread_id, name)
-        if conflict:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": thread_names.rename_conflict_message(name, conflict),
-                    "code": "display_name_conflict",
-                    "data": {"name": name, **conflict},
-                },
-            )
-        ok = await chat_manager.set_thread_display_name(agent_id, thread_id, name)
-        if not ok:
-            raise HTTPException(status_code=404, detail="会话不存在")
-    try:
-        from app.deps import session_hub
-
-        session_hub.update_thread_display_name(agent_id, thread_id, name)
-    except Exception:  # noqa: BLE001 — 仅影响悬浮球，不影响重命名本身
-        logger.exception(
-            "更新会话显示名缓存失败 (agent_id=%s, thread_id=%s)", agent_id, thread_id
-        )
-    return {"ok": True, "thread_id": thread_id, "display_name": name}
 
 
 @router.delete("/{thread_id}")

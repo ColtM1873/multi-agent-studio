@@ -170,7 +170,6 @@ def check_archive(payload: dict, tmp: Path) -> None:
             {
                 "thread_id": "验证会话",
                 "name": "验证会话",
-                "display_name": "我的周报",
                 "message_count": 4,
                 "last_updated": "2026-11-07 18:00",
                 "payload": payload,
@@ -186,8 +185,6 @@ def check_archive(payload: dict, tmp: Path) -> None:
     assert archive["agent_config"]["main_agent"]["api_key"] == "sk-secret-key"
     assert len(archive["sessions"]) == 1
     assert archive["sessions"][0]["payload"]["namespaces"]["worker"], "会话数据丢失"
-    assert archive["manifest"]["format_version"] == 3, "ID145 应使用 v3 归档"
-    assert archive["sessions"][0]["display_name"] == "我的周报", "显示名没有随归档走"
     assert "主 agent 历史" in archive["sessions"][0]["conversation"]
 
     # 加密：短密码（<10 字符）应自动补前缀，且能解开
@@ -233,56 +230,6 @@ def check_archive(payload: dict, tmp: Path) -> None:
     assert session_archive.look_encrypted(path) is True
     assert session_archive.read_archive(session_archive.decrypt_archive(path.read_bytes(), "123456"))
 
-    # 不带 display_name 的调用：新格式默认写 thread_id（向后兼容旧调用方）
-    zip_without_name = session_archive.build_archive(
-        agent_config=agent_config,
-        manifest={},
-        sessions=[
-            {
-                "thread_id": "无名会话",
-                "name": "无名会话",
-                "message_count": 0,
-                "last_updated": "",
-                "payload": payload,
-                "conversation": "",
-            }
-        ],
-    )
-    old_default = session_archive.read_archive(zip_without_name)
-    assert old_default["sessions"][0]["display_name"] == "无名会话"
-
-
-def check_old_archive_compat() -> None:
-    """v2 旧归档（manifest 里没有 display_name）仍能读取。"""
-    manifest = {
-        "format": "multi-agent-studio-session-export",
-        "format_version": 2,
-        "agent": {
-            "agent_id": "旧配置",
-            "name": "旧配置",
-            "sub_agents": [],
-        },
-        "sessions": [
-            {
-                "thread_id": "旧会话",
-                "name": "旧会话",
-                "message_count": 0,
-                "payload_file": "sessions/old/session.json",
-                "conversation_file": "sessions/old/conversation.md",
-            }
-        ],
-    }
-    files = {
-        "manifest.json": json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
-        "agent_config.json": b"{}",
-        "sessions/old/session.json": json.dumps(
-            {"thread_id": "旧会话", "namespaces": {}}, ensure_ascii=False
-        ).encode("utf-8"),
-        "sessions/old/conversation.md": b"",
-    }
-    archive = session_archive.read_archive(session_archive.build_zip(files))
-    assert "display_name" not in archive["sessions"][0], "v2 不应凭空出现显示名字段"
-
 
 def check_compat() -> None:
     exported = [
@@ -321,7 +268,6 @@ def check_password_prefix() -> None:
 def main() -> None:
     check_password_prefix()
     check_compat()
-    check_old_archive_compat()
     with tempfile.TemporaryDirectory(prefix="masession_") as raw_tmp:
         tmp = Path(raw_tmp)
         payload = asyncio.run(check_transfer(tmp))

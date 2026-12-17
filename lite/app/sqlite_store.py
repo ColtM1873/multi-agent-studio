@@ -29,7 +29,6 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.config import storage_backend as storage
 from app.services import snapshot as snapshot_service
-from app.services import thread_names
 from app.services.history_render import (
     _find_messages_channel,
     render_checkpoint_to_markdown_string,
@@ -44,8 +43,7 @@ CONFIG_DIR = BASE_DIR / "configs"
 _THREAD_META_DDL = """
 CREATE TABLE IF NOT EXISTS thread_meta (
     thread_id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    display_name TEXT
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
 """
 
@@ -82,7 +80,6 @@ async def _ensure_saver(agent_id: str) -> AsyncSqliteSaver:
         # WAL 提升「写的同时读」的稳定性（写-写仍必须走同一连接）。
         await _execute(saver, "PRAGMA journal_mode=WAL")
         await _execute(saver, _THREAD_META_DDL)
-        await _ensure_thread_meta_columns(saver)
         _SAVERS[agent_id] = saver
         logger.info("Lite SQLite 会话库已就绪：%s", db_path)
         return saver
@@ -123,13 +120,6 @@ async def _fetchall(
             await cur.close()
 
 
-async def _ensure_thread_meta_columns(saver: AsyncSqliteSaver) -> None:
-    """旧 SQLite 库增量升级（ID145）：thread_meta 增加 display_name 列，幂等。"""
-    cols = await _fetchall(saver, "PRAGMA table_info(thread_meta)")
-    if not any(str(row[1]) == "display_name" for row in cols):
-        await _execute(saver, "ALTER TABLE thread_meta ADD COLUMN display_name TEXT")
-
-
 async def get_saver(agent_id: str) -> AsyncSqliteSaver:
     """取（或惰性创建）该 agent 的 SQLite saver（供 LiteChatManager 编译图用）。"""
     return await _ensure_saver(agent_id)
@@ -166,76 +156,6 @@ async def register_thread(agent_id: str, thread_id: str) -> None:
     )
 
 
-async def _thread_exists(saver: AsyncSqliteSaver, thread_id: str) -> bool:
-    rows = await _fetchall(
-        saver, "SELECT 1 FROM thread_meta WHERE thread_id = ?", (thread_id,)
-    )
-    if rows:
-        return True
-    try:
-        rows = await _fetchall(
-            saver,
-            "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1",
-            (thread_id,),
-        )
-    except Exception:  # noqa: BLE001 — checkpoints 表可能尚未创建
-        return False
-    return bool(rows)
-
-
-async def get_thread_display_name(agent_id: str, thread_id: str) -> str:
-    """单条会话的有效显示名（没设置/没有 meta 行都回退成 thread_id）。"""
-    saver = await _ensure_saver(agent_id)
-    rows = await _fetchall(
-        saver,
-        "SELECT display_name FROM thread_meta WHERE thread_id = ?",
-        (thread_id,),
-    )
-    if rows and rows[0][0]:
-        return str(rows[0][0])
-    return thread_id
-
-
-async def _upsert_thread_display_name(
-    agent_id: str, thread_id: str, display_name, *, only_if_empty: bool
-) -> bool:
-    stored = thread_names.normalize_for_storage(thread_id, display_name)
-    saver = await _ensure_saver(agent_id)
-    if not await _thread_exists(saver, thread_id):
-        return False
-    if only_if_empty:
-        sql = (
-            "INSERT INTO thread_meta (thread_id, display_name) VALUES (?, ?) "
-            "ON CONFLICT(thread_id) DO UPDATE SET display_name = "
-            "COALESCE(display_name, excluded.display_name)"
-        )
-    else:
-        sql = (
-            "INSERT INTO thread_meta (thread_id, display_name) VALUES (?, ?) "
-            "ON CONFLICT(thread_id) DO UPDATE SET display_name = excluded.display_name"
-        )
-    await _execute(saver, sql, (thread_id, stored))
-    return True
-
-
-async def set_thread_display_name(
-    agent_id: str, thread_id: str, display_name
-) -> bool:
-    """设置/清空自定义显示名（等于 thread_id 或空值即清空）。返回会话是否存在。"""
-    return await _upsert_thread_display_name(
-        agent_id, thread_id, display_name, only_if_empty=False
-    )
-
-
-async def fill_thread_display_name_if_empty(
-    agent_id: str, thread_id: str, display_name
-) -> bool:
-    """仅在该会话尚无自定义显示名时写入（旧本机字典迁移用）。"""
-    return await _upsert_thread_display_name(
-        agent_id, thread_id, display_name, only_if_empty=True
-    )
-
-
 async def delete_thread(agent_id: str, thread_id: str) -> None:
     saver = await _ensure_saver(agent_id)
     async with saver.lock:
@@ -257,9 +177,9 @@ async def list_threads(agent_id: str) -> list[dict]:
     saver = await _ensure_saver(agent_id)
     meta_rows = await _fetchall(
         saver,
-        "SELECT thread_id, substr(created_at, 1, 16), display_name FROM thread_meta",
+        "SELECT thread_id, substr(created_at, 1, 16) FROM thread_meta",
     )
-    meta = {r[0]: (r[1], r[2]) for r in meta_rows}
+    meta = {r[0]: r[1] for r in meta_rows}
 
     checkpoint_rows: list[tuple] = []
     try:
@@ -271,13 +191,8 @@ async def list_threads(agent_id: str) -> list[dict]:
         logger.exception("读取 SQLite checkpoints 列表失败")
 
     merged: dict[str, dict] = {
-        tid: {
-            "thread_id": tid,
-            "checkpoints": 0,
-            "last_updated": created,
-            "display_name": display_name or tid,
-        }
-        for tid, (created, display_name) in meta.items()
+        tid: {"thread_id": tid, "checkpoints": 0, "last_updated": created}
+        for tid, created in meta.items()
     }
     for tid, count in checkpoint_rows:
         # 最新 checkpoint 的 ts 需要反序列化，走 saver 接口（不要在 saver.lock 内调用）
@@ -288,7 +203,6 @@ async def list_threads(agent_id: str) -> list[dict]:
             "checkpoints": int(count),
             "last_updated": last_updated
             or merged.get(tid, {}).get("last_updated", ""),
-            "display_name": merged.get(tid, {}).get("display_name") or tid,
         }
 
     result = list(merged.values())

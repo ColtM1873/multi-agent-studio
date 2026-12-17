@@ -222,14 +222,7 @@ def _migrate_ui_prefs(path: Path, old: str, new: str) -> bool:
         return False
     changed = False
 
-    # ID145：thread_alias_<agentId> 是旧版会话显示名字典，thread_alias_migrated_<agentId>
-    # 是懒迁移的完成标记；agent 改名时二者都要跟着新 id 走（否则旧字典找不到/被重复迁移）。
-    for prefix in (
-        "hidden_threads_",
-        "show_hidden_",
-        "thread_alias_",
-        "thread_alias_migrated_",
-    ):
+    for prefix in ("hidden_threads_", "show_hidden_"):
         old_key, new_key = prefix + old, prefix + new
         if old_key not in data:
             continue

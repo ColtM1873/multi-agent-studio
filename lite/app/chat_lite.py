@@ -62,37 +62,10 @@ class LiteChatManager(ChatManager):
 
     # ── 线程数据访问：SQLite 模式走 sqlite_store，PostgreSQL 模式继承普通实现 ──
 
-    async def _list_threads_raw(self, agent_id: str) -> list[dict]:
+    async def list_threads(self, agent_id: str) -> list[dict]:
         if self._use_sqlite():
             return await sqlite_store.list_threads(agent_id)
-        return await super()._list_threads_raw(agent_id)
-
-    async def _get_thread_display_name_raw(self, agent_id: str, thread_id: str) -> str:
-        if self._use_sqlite():
-            return await sqlite_store.get_thread_display_name(agent_id, thread_id)
-        return await super()._get_thread_display_name_raw(agent_id, thread_id)
-
-    async def _set_thread_display_name_raw(
-        self, agent_id: str, thread_id: str, display_name
-    ) -> bool:
-        if self._use_sqlite():
-            return await sqlite_store.set_thread_display_name(
-                agent_id, thread_id, display_name
-            )
-        return await super()._set_thread_display_name_raw(
-            agent_id, thread_id, display_name
-        )
-
-    async def _fill_thread_display_name_raw(
-        self, agent_id: str, thread_id: str, display_name
-    ) -> bool:
-        if self._use_sqlite():
-            return await sqlite_store.fill_thread_display_name_if_empty(
-                agent_id, thread_id, display_name
-            )
-        return await super()._fill_thread_display_name_raw(
-            agent_id, thread_id, display_name
-        )
+        return await super().list_threads(agent_id)
 
     async def register_thread(self, agent_id: str, thread_id: str) -> None:
         if self._use_sqlite():
