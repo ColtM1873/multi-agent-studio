@@ -38,7 +38,7 @@ from app.config.db_names import (
 )
 from app.config.settings import load_settings
 from app.deps import chat_manager, config_store
-from app.services import session_archive, thread_transfer, win_file_dialog
+from app.services import session_archive, thread_names, thread_transfer, win_file_dialog
 from app.services.history_render import render_messages_to_markdown_string
 
 logger = logging.getLogger(__name__)
@@ -247,6 +247,22 @@ async def export_sessions(body: ExportBody):
         return {"canceled": True, "path": "", "encrypted": encrypt, "sessions": []}
     out_path = Path(_with_suffix(str(selected), suffix))
 
+    # ID145：显示名以后端会话元数据为准，导出时统一带上（未改名就是 thread_id）。
+    try:
+        thread_rows = await chat_manager.list_threads(cfg.agent_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("读取会话显示名失败 (agent=%s)", cfg.agent_id)
+        raise HTTPException(
+            status_code=400,
+            detail=f"读取会话的显示名称失败，未导出任何文件：{exc}",
+        )
+    display_names = {
+        str(item.get("thread_id") or ""): str(
+            item.get("display_name") or item.get("thread_id") or ""
+        )
+        for item in thread_rows
+    }
+
     # 逐个会话取**完整 checkpoint 历史**（每个 namespace 的全部 checkpoint）与可读副本
     sessions: list[dict] = []
     skipped: list[str] = []
@@ -268,6 +284,7 @@ async def export_sessions(body: ExportBody):
             {
                 "thread_id": thread_id,
                 "name": thread_id,
+                "display_name": display_names.get(thread_id, thread_id),
                 "message_count": thread_transfer.count_messages(payload),
                 "checkpoint_count": thread_transfer.count_checkpoints(payload),
                 "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -470,6 +487,7 @@ async def import_plan(body: PlanBody):
             {
                 "thread_id": s.get("thread_id") or "",
                 "name": s.get("name") or "",
+                "display_name": s.get("display_name") or "",
                 "message_count": int(s.get("message_count") or 0),
                 # 完整 checkpoint 历史的条数（v1 旧文件没有这个字段 → 0）
                 "checkpoint_count": int(s.get("checkpoint_count") or 0),
@@ -652,41 +670,105 @@ async def import_apply(body: ApplyBody):
         created_config = True
         warnings.extend(_config_warnings(target))
 
-    # 目标库里已占用的会话名（导入后重名会覆盖别人的历史，必须避开）
-    taken = set()
-    try:
-        for item in await chat_manager.list_threads(target.agent_id):
-            taken.add(str(item.get("thread_id") or "").casefold())
-    except Exception:  # noqa: BLE001 — 列表读不到不阻塞导入，下面逐个兜底
-        logger.exception("读取目标配置的会话列表失败 (agent=%s)", target.agent_id)
-
     results: list[dict] = []
-    for session in sessions:
-        source_thread_id = str(session.get("thread_id") or "")
-        new_thread_id = _free_thread_id(source_thread_id, taken)
-        taken.add(new_thread_id.casefold())
-        entry = {
-            "source_thread_id": source_thread_id,
-            "thread_id": new_thread_id,
-            "renamed": new_thread_id != source_thread_id,
-            "ok": False,
-            "error": "",
-        }
+    # ID145：名称判定 + 写入串行（同一 agent 的重命名/新建/导入共用一把锁）。
+    async with thread_names.agent_name_lock(target.agent_id):
+        # 导入前的目标快照：既用于实际 thread_id 的占用，也用于显示名冲突判定。
+        # 读不到列表就无法可靠判断冲突，宁可中止也不静默丢显示名。
         try:
-            written = await chat_manager.import_thread_checkpoints(
-                target.agent_id, new_thread_id, session.get("payload") or {}
-            )
-            if not written:
-                entry["error"] = "没有可导入的会话数据"
-            else:
-                await chat_manager.register_thread(target.agent_id, new_thread_id)
-                entry["ok"] = True
+            target_threads = await chat_manager.list_threads(target.agent_id)
         except Exception as exc:  # noqa: BLE001
-            logger.exception(
-                "导入会话失败 (agent=%s thread=%s)", target.agent_id, new_thread_id
-            )
-            entry["error"] = str(exc)
-        results.append(entry)
+            logger.exception("读取目标配置的会话列表失败 (agent=%s)", target.agent_id)
+            note = "（新的 multi-agent 配置已创建，但尚未导入任何会话）" if created_config else ""
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "读取目标配置的会话列表失败，无法判断会话与显示名冲突，"
+                    f"未导入任何会话：{exc}{note}"
+                ),
+            ) from exc
+
+        # 实际 thread_id 重名：沿用原有规则，自动加 (导入) / (导入 2)……
+        taken = {str(item.get("thread_id") or "").casefold() for item in target_threads}
+        planned: list[tuple[dict, str, str]] = []
+        for session in sessions:
+            source_thread_id = str(session.get("thread_id") or "")
+            new_thread_id = _free_thread_id(source_thread_id, taken)
+            taken.add(new_thread_id.casefold())
+            planned.append((session, source_thread_id, new_thread_id))
+
+        successes: list[tuple[dict, dict, str]] = []
+        for session, source_thread_id, new_thread_id in planned:
+            entry = {
+                "source_thread_id": source_thread_id,
+                "thread_id": new_thread_id,
+                "renamed": new_thread_id != source_thread_id,
+                "ok": False,
+                "error": "",
+                # ID145：显示名相关字段（前端导入完成后据此提示）
+                "source_display_name": str(session.get("display_name") or ""),
+                "display_name": "",
+                "display_name_renamed": False,
+                "display_name_error": "",
+            }
+            try:
+                written = await chat_manager.import_thread_checkpoints(
+                    target.agent_id, new_thread_id, session.get("payload") or {}
+                )
+                if not written:
+                    entry["error"] = "没有可导入的会话数据"
+                else:
+                    await chat_manager.register_thread(target.agent_id, new_thread_id)
+                    entry["ok"] = True
+                    successes.append((entry, session, new_thread_id))
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "导入会话失败 (agent=%s thread=%s)", target.agent_id, new_thread_id
+                )
+                entry["error"] = str(exc)
+            results.append(entry)
+
+        # 只给成功导入的会话分配显示名（失败的不占用名字）。
+        if successes:
+            items = [
+                {
+                    "thread_id": new_thread_id,
+                    "display_name": session.get("display_name"),
+                }
+                for _entry, session, new_thread_id in successes
+            ]
+            try:
+                assignments = thread_names.assign_import_display_names(
+                    target_threads, items
+                )
+            except Exception:  # noqa: BLE001 — 名字分配失败不回滚已导入的会话
+                logger.exception("分配导入会话显示名失败 (agent=%s)", target.agent_id)
+                assignments = []
+            for index, (entry, _session, new_thread_id) in enumerate(successes):
+                if index >= len(assignments):
+                    entry["display_name"] = new_thread_id
+                    entry["display_name_error"] = "显示名分配失败"
+                    continue
+                assignment = assignments[index]
+                try:
+                    wrote = await chat_manager.set_thread_display_name(
+                        target.agent_id, new_thread_id, assignment["stored_display_name"]
+                    )
+                    if not wrote:
+                        raise RuntimeError("会话不存在")
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception(
+                        "写入导入会话显示名失败 (agent=%s thread=%s)",
+                        target.agent_id,
+                        new_thread_id,
+                    )
+                    entry["display_name"] = new_thread_id
+                    entry["display_name_error"] = f"显示名保存失败：{exc}"
+                    continue
+                entry["display_name"] = assignment["display_name"]
+                entry["display_name_renamed"] = bool(
+                    assignment["display_name_renamed"]
+                )
 
     imported = sum(1 for r in results if r["ok"])
     return {

@@ -242,6 +242,7 @@ def _format_edit_error(e: Exception) -> str:
 class RunRecord:
     key: SessionKey
     agent_name: str = ""
+    display_name: str = ""
     run_id: str = ""
     status: str = "idle"  # idle | starting | running | stopping | waiting | completed
     end_reason: str = ""  # done | stopped | error
@@ -311,6 +312,14 @@ class SessionHub:
         rec = self._records.get((agent_id, thread_id))
         return bool(rec is not None and rec.status in ACTIVE_STATUSES)
 
+    def update_thread_display_name(
+        self, agent_id: str, thread_id: str, display_name: str
+    ) -> None:
+        """重命名接口调用：让悬浮球/会话状态里的名字立刻跟上（轮询下一拍可见）。"""
+        rec = self._records.get((agent_id, thread_id))
+        if rec is not None:
+            rec.display_name = str(display_name or thread_id)
+
     def discard_history_cache(self, agent_id: str, thread_id: str) -> None:
         """撤回后丢弃该会话缓存的「本轮开始前历史基线」与事件日志。
 
@@ -358,6 +367,7 @@ class SessionHub:
             "agent_id": agent_id,
             "thread_id": thread_id,
             "agent_name": rec.agent_name,
+            "display_name": rec.display_name,
             "run_id": rec.run_id,
             "status": rec.status,
             "end_reason": rec.end_reason,
@@ -501,6 +511,12 @@ class SessionHub:
             else:
                 runtime = await self.chat_manager.get_runtime(agent_id)
             baseline = await self.chat_manager.thread_history(agent_id, thread_id)
+            try:
+                display_name = await self.chat_manager.get_thread_display_name(
+                    agent_id, thread_id
+                )
+            except Exception:  # noqa: BLE001 — 显示名只影响展示，不能拖垮运行
+                display_name = ""
         except Exception as exc:  # noqa: BLE001
             logger.exception("构建运行时失败 (agent_id=%s, thread_id=%s)", agent_id, thread_id)
             await self.emit(
@@ -536,6 +552,7 @@ class SessionHub:
             if rec.run_id != run_id:
                 return False, "运行已切换，请重试"
             rec.agent_name = runtime.config.name
+            rec.display_name = display_name or rec.display_name or thread_id
             rec.history_markdown = baseline or ""
             rec.sub_agents = [s.name for s in runtime.config.sub_agents]
             rec.status = "stopping" if rec.pending_stop else "running"

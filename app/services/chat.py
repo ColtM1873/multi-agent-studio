@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import AsyncExitStack
 
 from langchain_core.messages import HumanMessage
@@ -15,8 +16,11 @@ from app.runtime.streaming import has_unanswered_human_tail as run_graph_has_una
 from app.runtime.streaming import repair_tool_results as run_graph_tool_repair
 from app.runtime.streaming import run_agent_stream
 from app.services import retract as retract_service
+from app.services import thread_names
 from app.services import threads as threads_service
 from app.services.messages_json import dict_to_message
+
+logger = logging.getLogger(__name__)
 
 
 def make_user_input(text: str) -> dict:
@@ -165,8 +169,12 @@ class AgentRuntime:
 
 
 class ChatManager:
-    def __init__(self, config_store: ConfigStore):
+    def __init__(self, config_store: ConfigStore, ui_prefs_store=None):
         self.config_store = config_store
+        # ID145：旧版前端把会话显示名存在 ui_prefs 里的 thread_alias_<agentId>，
+        # 第一次读到该 agent 的显示名时惰性迁入会话库（成功后删旧键并写标记）。
+        self.ui_prefs_store = ui_prefs_store
+        self._alias_migration_locks: dict[str, asyncio.Lock] = {}
         self._runtimes: dict[str, AgentRuntime] = {}
         # 纯本地历史操作（编辑历史消息 / 删除全部历史）专用的「不连接 MCP」运行时。
         # 单独一张表：它建出来的子图工具集和常驻运行时不同，绝不能混用。
@@ -294,9 +302,88 @@ class ChatManager:
             await runtime.close()
 
     # ── 线程数据访问（转发） ────────────────────────────────────
-    async def list_threads(self, agent_id: str) -> list[dict]:
+    async def _ensure_legacy_thread_display_names(self, agent_id: str) -> None:
+        """把 ID123 的本机 ``thread_alias_<agentId>`` 字典一次性迁入会话库。
+
+        读写入口都先走这里，保证返回的显示名已经包含旧数据；失败不删除旧键，
+        下次再试。迁移只填空、不覆盖已有新显示名（旧版本留下的值不会盖掉新改动）。
+        """
+        store = getattr(self, "ui_prefs_store", None)
+        if store is None:
+            return
+        legacy_key = f"thread_alias_{agent_id}"
+        marker_key = f"thread_alias_migrated_{agent_id}"
+        try:
+            prefs = store.all()
+        except Exception:  # noqa: BLE001
+            logger.exception("读取本机偏好失败，跳过旧会话显示名迁移 (agent=%s)", agent_id)
+            return
+        if prefs.get(marker_key) == "1" or legacy_key not in prefs:
+            return
+        locks = getattr(self, "_alias_migration_locks", None)
+        if locks is None:
+            locks = self._alias_migration_locks = {}
+        lock = locks.setdefault(agent_id, asyncio.Lock())
+        async with lock:
+            prefs = store.all()
+            if prefs.get(marker_key) == "1" or legacy_key not in prefs:
+                return
+            try:
+                threads = await self._list_threads_raw(agent_id)
+                mapping = thread_names.migrate_legacy_aliases(
+                    threads, thread_names.parse_legacy_alias_map(prefs.get(legacy_key))
+                )
+                for item in mapping:
+                    await self._fill_thread_display_name_raw(
+                        agent_id, item["thread_id"], item["display_name"]
+                    )
+            except Exception:  # noqa: BLE001 — 失败保留旧字典，不影响列表/改名
+                logger.exception(
+                    "迁移旧会话显示名失败 (agent=%s)，保留旧字典下次重试", agent_id
+                )
+                return
+            # 全部写入成功后再删旧键+记标记（一次落盘，避免重复应用旧值）。
+            store.apply({legacy_key: None, marker_key: "1"})
+
+    async def _list_threads_raw(self, agent_id: str) -> list[dict]:
         config = self.config_store.load(agent_id)
         return await threads_service.list_threads(config.checkpoint_conn_string)
+
+    async def list_threads(self, agent_id: str) -> list[dict]:
+        await self._ensure_legacy_thread_display_names(agent_id)
+        return await self._list_threads_raw(agent_id)
+
+    async def _get_thread_display_name_raw(self, agent_id: str, thread_id: str) -> str:
+        config = self.config_store.load(agent_id)
+        return await threads_service.get_thread_display_name(
+            config.checkpoint_conn_string, thread_id
+        )
+
+    async def get_thread_display_name(self, agent_id: str, thread_id: str) -> str:
+        await self._ensure_legacy_thread_display_names(agent_id)
+        return await self._get_thread_display_name_raw(agent_id, thread_id)
+
+    async def _set_thread_display_name_raw(
+        self, agent_id: str, thread_id: str, display_name
+    ) -> bool:
+        config = self.config_store.load(agent_id)
+        return await threads_service.set_thread_display_name(
+            config.checkpoint_conn_string, thread_id, display_name
+        )
+
+    async def set_thread_display_name(
+        self, agent_id: str, thread_id: str, display_name
+    ) -> bool:
+        await self._ensure_legacy_thread_display_names(agent_id)
+        return await self._set_thread_display_name_raw(agent_id, thread_id, display_name)
+
+    async def _fill_thread_display_name_raw(
+        self, agent_id: str, thread_id: str, display_name
+    ) -> bool:
+        config = self.config_store.load(agent_id)
+        return await threads_service.fill_thread_display_name_if_empty(
+            config.checkpoint_conn_string, thread_id, display_name
+        )
 
     async def register_thread(self, agent_id: str, thread_id: str) -> None:
         config = self.config_store.load(agent_id)

@@ -64,9 +64,19 @@ class FakeChatManager:
 
     def __init__(self):
         self.threads: dict[str, dict[str, dict]] = {}
+        self.display_names: dict[str, dict[str, str]] = {}
 
     async def list_threads(self, agent_id: str):
-        return [{"thread_id": tid, "checkpoints": 1, "last_updated": ""} for tid in self.threads.get(agent_id, {})]
+        names = self.display_names.get(agent_id, {})
+        return [
+            {
+                "thread_id": tid,
+                "checkpoints": 1,
+                "last_updated": "",
+                "display_name": names.get(tid) or tid,
+            }
+            for tid in self.threads.get(agent_id, {})
+        ]
 
     async def export_thread_checkpoints(self, agent_id: str, thread_id: str):
         payload = self.threads.get(agent_id, {}).get(thread_id)
@@ -80,6 +90,18 @@ class FakeChatManager:
 
     async def register_thread(self, agent_id: str, thread_id: str):
         self.threads.setdefault(agent_id, {}).setdefault(thread_id, {"thread_id": thread_id, "namespaces": {}})
+
+    async def set_thread_display_name(self, agent_id: str, thread_id: str, display_name):
+        if thread_id not in self.threads.get(agent_id, {}):
+            return False
+        if not display_name or str(display_name) == thread_id:
+            self.display_names.setdefault(agent_id, {}).pop(thread_id, None)
+        else:
+            self.display_names.setdefault(agent_id, {})[thread_id] = str(display_name)
+        return True
+
+    async def get_thread_display_name(self, agent_id: str, thread_id: str):
+        return self.display_names.get(agent_id, {}).get(thread_id) or thread_id
 
     async def invalidate(self, agent_id: str):
         return None
@@ -106,6 +128,12 @@ def install_fakes(tmp: Path):
     deps.config_store = fake_store
     deps.chat_manager = fake_chat
     deps.BASE_DIR = tmp
+
+    class _FakeSessionHub:
+        def update_thread_display_name(self, *args, **kwargs):
+            return None
+
+    deps.session_hub = _FakeSessionHub()
     sys.modules["app.deps"] = deps
 
     async def _ensure_agent_databases(cfg):  # 测试里绝不允许连数据库
@@ -125,9 +153,11 @@ def install_fakes(tmp: Path):
     sys.modules["app.api.agents"] = agents
 
     from app.api import session_transfer
+    from app.api import threads as threads_api
 
     app = FastAPI()
     app.include_router(session_transfer.router)
+    app.include_router(threads_api.router)
     return app, fake_store, fake_chat, session_transfer
 
 
@@ -187,24 +217,27 @@ def seed_state(fake_store: FakeConfigStore, fake_chat: FakeChatManager) -> dict:
     return {"agent_id": src.agent_id, "payload": payload}
 
 
-def build_export_file(tmp: Path, sess, password: str = "") -> Path:
+def build_export_file(
+    tmp: Path, sess, password: str = "", display_name: str | None = None
+) -> Path:
     """直接用归档层造一个导出文件（端点只负责把它读回来）。"""
     from app.services import session_archive
 
     cfg = make_config("源配置", ["worker"])
+    session_entry = {
+        "thread_id": "源会话",
+        "name": "源会话",
+        "message_count": 2,
+        "last_updated": "2026-11-07 18:00",
+        "payload": sess["payload"],
+        "conversation": "# 主 agent 历史\n\n你好\n",
+    }
+    if display_name is not None:
+        session_entry["display_name"] = display_name
     zip_bytes = session_archive.build_archive(
         agent_config=cfg.model_dump(),
         manifest={"app": {"edition": "lite", "storage": "sqlite"}},
-        sessions=[
-            {
-                "thread_id": "源会话",
-                "name": "源会话",
-                "message_count": 2,
-                "last_updated": "2026-11-07 18:00",
-                "payload": sess["payload"],
-                "conversation": "# 主 agent 历史\n\n你好\n",
-            }
-        ],
+        sessions=[session_entry],
     )
     if password:
         out = tmp / "export.zip.enc"
@@ -421,6 +454,154 @@ def check(client: TestClient, tmp: Path, fake_store, fake_chat, st, session_tran
     print(" 12. 空会话跳过：OK")
 
 
+def check_display_names(client: TestClient, tmp: Path, fake_store, fake_chat) -> None:
+    """ID145：显示名随导出/导入保留、冲突规则，以及重命名/新建接口。"""
+    from app.services import session_archive
+
+    serial = {"n": 0}
+
+    def archive_with(thread_id: str, display_name: str, ns: list[str]) -> Path:
+        serial["n"] += 1
+        path = tmp / f"display_name_{serial['n']}.zip"
+        path.write_bytes(
+            session_archive.build_archive(
+                agent_config=make_config("源配置", ["worker"]).model_dump(),
+                manifest={},
+                sessions=[
+                    {
+                        "thread_id": thread_id,
+                        "name": thread_id,
+                        "display_name": display_name,
+                        "message_count": 1,
+                        "last_updated": "",
+                        "payload": make_payload(thread_id, ns),
+                        "conversation": "",
+                    }
+                ],
+            )
+        )
+        return path
+
+    file_a = archive_with("源会话", "我的周报", ["", "worker"])
+    file_b = archive_with("旧名字", "旧名字", ["", "worker"])
+
+    # 13) 新建配置导入：带显示名原样保留；plan 也带出来
+    r = client.post("/api/session-import/plan", json={"path": str(file_a), "password": ""})
+    assert r.status_code == 200, r.text
+    assert r.json()["sessions"][0]["display_name"] == "我的周报", r.json()
+    r = client.post(
+        "/api/session-import/apply",
+        json={
+            "path": str(file_a),
+            "password": "",
+            "mode": "with_config",
+            "new_agent_name": "显示名验证配置",
+        },
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["imported"] == 1, res
+    row = res["results"][0]
+    assert row["display_name"] == "我的周报", row
+    assert row["display_name_renamed"] is False, row
+    assert fake_chat.display_names["显示名验证配置"]["源会话"] == "我的周报"
+    print(" 13. 导入保留显示名 + plan 带显示名：OK")
+
+    # 14) 同一文件再并入已有配置：实际名/显示名都冲突 → 各加后缀且互不覆盖
+    r = client.post(
+        "/api/session-import/apply",
+        json={
+            "path": str(file_a),
+            "password": "",
+            "mode": "existing",
+            "target_agent_id": "显示名验证配置",
+        },
+    )
+    assert r.status_code == 200, r.text
+    row = r.json()["results"][0]
+    assert row["thread_id"] == "源会话 (导入)", row
+    assert row["display_name"] == "我的周报 (导入)", row
+    assert row["display_name_renamed"] is True, row
+    assert fake_chat.display_names["显示名验证配置"]["源会话 (导入)"] == "我的周报 (导入)"
+    print(" 14. 显示名冲突加后缀（不覆盖已有会话）：OK")
+
+    # 15) 显示名可以等于另一个【已改名】会话的 thread_id（键值交叉合法）
+    target = "显示名验证配置"
+    fake_chat.threads[target]["旧名字"] = make_payload("旧名字", ["", "worker"])
+    fake_chat.display_names.setdefault(target, {})["旧名字"] = "本地显示"
+    r = client.post(
+        "/api/session-import/apply",
+        json={
+            "path": str(file_b),
+            "password": "",
+            "mode": "existing",
+            "target_agent_id": target,
+        },
+    )
+    assert r.status_code == 200, r.text
+    row = r.json()["results"][0]
+    assert row["thread_id"] == "旧名字 (导入)", row
+    assert row["display_name"] == "旧名字", row
+    assert row["display_name_renamed"] is False, row
+    assert fake_chat.display_names[target]["旧名字 (导入)"] == "旧名字"
+    print(" 15. 显示名等于别人旧 thread_id（已改名）允许：OK")
+
+    # 16) 重命名接口：改显示名、冲突 409（带结构）、改回实际名清空自定义名
+    fake_chat.threads[target]["占位"] = make_payload("占位", ["", "worker"])
+    fake_chat.display_names.setdefault(target, {})["占位"] = "占位显示"
+    r = client.post(
+        f"/api/agents/{target}/threads/源会话/rename",
+        json={"display_name": "占位"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["display_name"] == "占位", r.json()
+    assert fake_chat.display_names[target]["源会话"] == "占位"
+
+    r = client.post(
+        f"/api/agents/{target}/threads/源会话/rename",
+        json={"display_name": "我的周报 (导入)"},
+    )
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "display_name_conflict", body
+    assert body["data"]["actual_name"] == "源会话 (导入)", body
+
+    r = client.post(
+        f"/api/agents/{target}/threads/源会话/rename",
+        json={"display_name": "源会话"},
+    )
+    assert r.status_code == 200 and r.json()["display_name"] == "源会话", r.text
+    assert "源会话" not in fake_chat.display_names.get(target, {})
+    print(" 16. 重命名接口 / 冲突结构 / 清空自定义名：OK")
+
+    # 17) 新建接口后端校验：撞显示名 409、正常新建、撞实际名 409、超长 400
+    r = client.post(
+        f"/api/agents/{target}/threads",
+        json={"thread_id": "占位显示"},
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["data"]["display_name_taken"] is True, r.json()
+    assert r.json()["data"]["owner_thread_id"] == "占位", r.json()
+
+    r = client.post(f"/api/agents/{target}/threads", json={"thread_id": "新会话A"})
+    assert r.status_code == 200, r.text
+    r = client.get(f"/api/agents/{target}/threads")
+    assert r.status_code == 200, r.text
+    got = next(t for t in r.json() if t["thread_id"] == "新会话A")
+    assert got["display_name"] == "新会话A", got
+
+    r = client.post(f"/api/agents/{target}/threads", json={"thread_id": "新会话A"})
+    assert r.status_code == 409, r.text
+    assert r.json()["data"]["actual_taken"] is True, r.json()
+
+    r = client.post(
+        f"/api/agents/{target}/threads/新会话A/rename",
+        json={"display_name": "长" * 81},
+    )
+    assert r.status_code == 400 and r.json()["code"] == "display_name_too_long", r.text
+    print(" 17. 新建会话/重命名的后端校验：OK")
+
+
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="masession_api_"))
     try:
@@ -428,9 +609,10 @@ def main() -> None:
         st = seed_state(fake_store, fake_chat)
         with TestClient(app) as client:  # 这个 app 没有 lifespan 副作用
             check(client, tmp, fake_store, fake_chat, st, session_transfer)
+            check_display_names(client, tmp, fake_store, fake_chat)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("OK：会话导出/导入 API 层 12 项全部通过")
+    print("OK：会话导出/导入 API 层 12 项 + 显示名 5 项全部通过")
 
 
 if __name__ == "__main__":

@@ -17,7 +17,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 config_store = ConfigStore(BASE_DIR)
 config_store.ensure_dir()
 
-chat_manager = ChatManager(config_store)
+ui_prefs_store = UiPrefsStore(config_dir(BASE_DIR))
+
+chat_manager = ChatManager(config_store, ui_prefs_store=ui_prefs_store)
 
 # ID91：运行所有权从 WebSocket 连接移到会话中枢；浏览器按会话隔离。
 session_hub = SessionHub(chat_manager)
@@ -26,5 +28,3 @@ browser_session_manager = BrowserSessionManager(config_store)
 draft_store = DraftStore(config_dir(BASE_DIR))
 
 common_prompt_store = CommonPromptStore(config_dir(BASE_DIR))
-
-ui_prefs_store = UiPrefsStore(config_dir(BASE_DIR))

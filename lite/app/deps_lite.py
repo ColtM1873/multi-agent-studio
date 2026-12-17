@@ -26,7 +26,9 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 config_store = ConfigStore(BASE_DIR)
 config_store.ensure_dir()
 
-chat_manager = LiteChatManager(config_store)
+ui_prefs_store = UiPrefsStore(config_dir(BASE_DIR))
+
+chat_manager = LiteChatManager(config_store, ui_prefs_store=ui_prefs_store)
 
 # ID91：运行所有权在会话中枢；浏览器按会话隔离（Lite 保留浏览器接管与多实例会话）。
 session_hub = SessionHub(chat_manager)
@@ -35,5 +37,3 @@ browser_session_manager = BrowserSessionManager(config_store)
 draft_store = DraftStore(config_dir(BASE_DIR))
 
 common_prompt_store = CommonPromptStore(config_dir(BASE_DIR))
-
-ui_prefs_store = UiPrefsStore(config_dir(BASE_DIR))

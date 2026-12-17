@@ -49,7 +49,7 @@ except Exception:  # noqa: BLE001
     InvalidTag = Exception  # type: ignore[assignment,misc]
 
 FORMAT_NAME = "multi-agent-studio-session-export"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 # 加密文件头魔数：固定 10 字节，读到它即认为「这是加密的导出文件」
 MAGIC = b"MASESSION\x01"
@@ -233,8 +233,8 @@ def build_archive(
 ) -> bytes:
     """组装导出 zip。
 
-    ``sessions`` 每项：``{"thread_id", "name", "message_count", "checkpoint_count",
-    "last_updated", "payload": dict, "conversation": str}``。
+    ``sessions`` 每项：``{"thread_id", "name", "display_name", "message_count",
+    "checkpoint_count", "last_updated", "payload": dict, "conversation": str}``。
 
     ``message_count`` 是**最新一份**消息列表的条数（给人看）；
     ``checkpoint_count`` 是完整 checkpoint 历史的条数（程序恢复用）。
@@ -261,6 +261,12 @@ def build_archive(
             {
                 "thread_id": str(session.get("thread_id") or ""),
                 "name": str(session.get("name") or session.get("thread_id") or ""),
+                # ID145：v3 起每个会话都带上导出时的有效显示名（未改名时等于 thread_id）。
+                "display_name": str(
+                    session.get("display_name")
+                    or session.get("thread_id")
+                    or ""
+                ),
                 "message_count": int(session.get("message_count") or 0),
                 "checkpoint_count": int(session.get("checkpoint_count") or 0),
                 "last_updated": str(session.get("last_updated") or ""),

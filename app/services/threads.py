@@ -13,6 +13,7 @@ from app.services.history_render import (
     render_checkpoint_to_markdown_string,
     render_messages_to_markdown_string,
 )
+from app.services import thread_names
 
 
 @asynccontextmanager
@@ -64,9 +65,14 @@ async def _ensure_thread_meta_table(conn: AsyncConnection) -> None:
         """
         CREATE TABLE IF NOT EXISTS thread_meta (
             thread_id TEXT PRIMARY KEY,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            display_name TEXT
         )
         """
+    )
+    # 旧库增量升级（ID145）：thread_meta 增加了会话显示名，幂等。
+    await conn.execute(
+        "ALTER TABLE thread_meta ADD COLUMN IF NOT EXISTS display_name TEXT"
     )
 
 
@@ -81,17 +87,89 @@ async def register_thread(conn_string: str, thread_id: str) -> None:
         )
 
 
+async def _thread_exists(conn: AsyncConnection, thread_id: str) -> bool:
+    cur = await conn.execute(
+        "SELECT 1 FROM thread_meta WHERE thread_id = %s", (thread_id,)
+    )
+    if await cur.fetchone():
+        return True
+    try:
+        cur = await conn.execute(
+            "SELECT 1 FROM checkpoints WHERE thread_id = %s LIMIT 1", (thread_id,)
+        )
+    except errors.UndefinedTable:
+        return False
+    return await cur.fetchone() is not None
+
+
+async def get_thread_display_name(conn_string: str, thread_id: str) -> str:
+    """单条会话的有效显示名（没设置/没有 meta 行都回退成 thread_id）。"""
+    async with _connect(conn_string) as conn:
+        await conn.set_autocommit(True)
+        await _ensure_thread_meta_table(conn)
+        cur = await conn.execute(
+            "SELECT display_name FROM thread_meta WHERE thread_id = %s", (thread_id,)
+        )
+        row = await cur.fetchone()
+    return str(row[0]) if row and row[0] else thread_id
+
+
+async def _upsert_thread_display_name(
+    conn_string: str, thread_id: str, display_name, *, only_if_empty: bool
+) -> bool:
+    stored = thread_names.normalize_for_storage(thread_id, display_name)
+    async with _connect(conn_string) as conn:
+        await conn.set_autocommit(True)
+        await _ensure_thread_meta_table(conn)
+        if not await _thread_exists(conn, thread_id):
+            return False
+        if only_if_empty:
+            # 迁移用：绝不覆盖用户本轮已经设置的新显示名（只填空）。
+            await conn.execute(
+                "INSERT INTO thread_meta (thread_id, display_name) VALUES (%s, %s) "
+                "ON CONFLICT (thread_id) DO UPDATE SET display_name = "
+                "COALESCE(thread_meta.display_name, EXCLUDED.display_name)",
+                (thread_id, stored),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO thread_meta (thread_id, display_name) VALUES (%s, %s) "
+                "ON CONFLICT (thread_id) DO UPDATE SET display_name = EXCLUDED.display_name",
+                (thread_id, stored),
+            )
+    return True
+
+
+async def set_thread_display_name(
+    conn_string: str, thread_id: str, display_name
+) -> bool:
+    """设置/清空自定义显示名（等于 thread_id 或空值即清空）。返回会话是否存在。"""
+    return await _upsert_thread_display_name(
+        conn_string, thread_id, display_name, only_if_empty=False
+    )
+
+
+async def fill_thread_display_name_if_empty(
+    conn_string: str, thread_id: str, display_name
+) -> bool:
+    """仅在该会话尚无自定义显示名时写入（旧本机字典迁移用）。"""
+    return await _upsert_thread_display_name(
+        conn_string, thread_id, display_name, only_if_empty=True
+    )
+
+
 async def list_threads(conn_string: str) -> list[dict]:
     async with _connect(conn_string) as conn:
         await conn.set_autocommit(True)
         await _ensure_thread_meta_table(conn)
         meta_rows = await conn.execute(
             """
-            SELECT thread_id, to_char(created_at, 'YYYY-MM-DD HH24:MI') AS created
+            SELECT thread_id, to_char(created_at, 'YYYY-MM-DD HH24:MI') AS created,
+                   display_name
             FROM thread_meta
             """
         )
-        meta = {r[0]: r[1] for r in await meta_rows.fetchall()}
+        meta = {r[0]: (r[1], r[2]) for r in await meta_rows.fetchall()}
 
         try:
             rows = await conn.execute(
@@ -110,11 +188,22 @@ async def list_threads(conn_string: str) -> list[dict]:
 
     # 先放「仅登记、未发消息」的会话，再用真实 checkpoint 数据覆盖
     merged: dict[str, dict] = {
-        tid: {"thread_id": tid, "checkpoints": 0, "last_updated": created}
-        for tid, created in meta.items()
+        tid: {
+            "thread_id": tid,
+            "checkpoints": 0,
+            "last_updated": created,
+            "display_name": display_name or tid,
+        }
+        for tid, (created, display_name) in meta.items()
     }
     for r in checkpoint_rows:
-        merged[r[0]] = {"thread_id": r[0], "checkpoints": r[1], "last_updated": r[2]}
+        old = merged.get(r[0]) or {}
+        merged[r[0]] = {
+            "thread_id": r[0],
+            "checkpoints": r[1],
+            "last_updated": r[2],
+            "display_name": old.get("display_name") or r[0],
+        }
 
     result = list(merged.values())
     result.sort(key=lambda x: x["last_updated"] or "", reverse=True)
@@ -368,4 +457,3 @@ async def import_thread_checkpoints(
     async with AsyncPostgresSaver.from_conn_string(conn_string) as cp:
         await cp.setup()
         return await thread_transfer.write_thread(cp, thread_id, payload)
-
