@@ -1,7 +1,9 @@
-/* i18n 自查：核对 app.js 里所有 t("中文原文") 的 key 都在 I18N_EN 里有英文值。
+/* i18n 自查：核对 app 脚本里所有 t("中文原文") 的 key 都在 I18N_EN 里有英文值。
  *
  * 为什么单独写一个脚本：项目里没有任何构建步骤，漏补 I18N_EN 时界面**不会报错**，
  * 只在英文状态下静默显示中文原文，很难在人工点测中发现（见 ID06 / ID23）。
+ *
+ * ID147 起 app.js 拆成多个 app*.js，字典和 t() 调用点要一起扫。
  *
  * 用法：node scripts/check_i18n.js
  */
@@ -11,7 +13,14 @@ const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
-const APP_JS = path.join(ROOT, "app", "static", "js", "app.js");
+const JS_DIR = path.join(ROOT, "app", "static", "js");
+
+function appScriptFiles() {
+  return fs.readdirSync(JS_DIR)
+    .filter((name) => /^app(?:_.+)?\.js$/.test(name))
+    .sort()
+    .map((name) => path.join(JS_DIR, name));
+}
 
 /** 从源码里截出 `const I18N_EN = { ... };` 并用 Function 求值（不加载整个前端）。 */
 function loadDict(source) {
@@ -43,20 +52,28 @@ function loadDict(source) {
 }
 
 function main() {
-  const source = fs.readFileSync(APP_JS, "utf8");
-  const dict = loadDict(source);
+  const sources = appScriptFiles().map((file) => ({ file, text: fs.readFileSync(file, "utf8") }));
+  const dictSource = sources.find((item) => item.text.includes("const I18N_EN = {"));
+  if (!dictSource) {
+    console.error("找不到 I18N_EN 字典（扫描 app*.js）");
+    process.exit(1);
+  }
+  const dict = loadDict(dictSource.text);
   const keys = new Set(Object.keys(dict));
 
   const used = new Set();
   const re = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
-  let match;
-  while ((match = re.exec(source)) !== null) {
-    // 源码里的字面量含转义（如 \\(、\n），要和字典（已按 JS 规则求值）比较就得先反转义
-    try {
-      used.add(new Function(`return "${match[1]}";`)());
-    } catch (err) {
-      used.add(match[1]);
+  for (const { text } of sources) {
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      // 源码里的字面量含转义（如 \\(、\n），要和字典（已按 JS 规则求值）比较就得先反转义
+      try {
+        used.add(new Function(`return "${match[1]}";`)());
+      } catch (err) {
+        used.add(match[1]);
+      }
     }
+    re.lastIndex = 0;
   }
 
   const missing = [...used].filter((key) => !keys.has(key)).sort();
@@ -69,7 +86,7 @@ function main() {
     missing.forEach((key) => console.error("   " + JSON.stringify(key)));
     process.exit(1);
   }
-  console.log(`OK: ${used.size} 个 t("...") key 全部有英文值（字典共 ${keys.size} 条）`);
+  console.log(`OK: ${used.size} 个 t("...") key 全部有英文值（字典共 ${keys.size} 条；扫描 ${sources.length} 个 app*.js）`);
   if (unused.length) {
     console.log(`提示：字典里有 ${unused.length} 条中文键当前没被 t("...") 直接使用（可能是动态文案，可忽略）`);
   }
