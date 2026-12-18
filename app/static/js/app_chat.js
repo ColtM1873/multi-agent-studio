@@ -2027,6 +2027,7 @@ function openAttachPicker() {
       return;
     }
     if (!mask.isConnected || currentAgent !== agent) return;
+    rememberThreadNames(agent.agent_id, threads);
     const hidden = hiddenThreads(agent.agent_id);
     const vis = threads.filter((th) => showHiddenThreads() || !hidden.has(th.thread_id));
     // 会话名一律显示「显示名称」（重命名只改它；没登记过就是 thread_id 本身）
@@ -2184,6 +2185,12 @@ async function renderChatView() {
       attachEntry.agentName = attachEntry.agentName || refCfg.name;
     }
   }
+  // 显示名由后端返回并缓存在前端；页面刚打开时缓存可能还没有这两个会话，
+  // 先补取一次名称（取不到就回退 thread_id，不挡渲染）。
+  try {
+    await ensureThreadDisplayName(S.agentId, S.threadId);
+    if (attachEntry) await ensureThreadDisplayName(attachEntry.agentId, attachEntry.threadId);
+  } catch (e) { /* ignore */ }
   if (viewToken !== chatViewSeq || S.view !== "chat") return;
   const splitMode = !!attachEntry;
   const nsOf = (cfg) => {
@@ -4103,4 +4110,3 @@ async function renderChatView() {
   });
   updateSendState();
 }
-

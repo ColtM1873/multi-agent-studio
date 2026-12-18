@@ -62,10 +62,12 @@ from app.deps import (
     config_store,
     draft_store,
     session_hub,
+    thread_name_store,
     ui_prefs_store,
 )
 from app.services import store_migrations as store_migration_service
 from app.services import identity_migration
+from app.services import thread_names as thread_name_service
 from app.services.common_prompts import migrate_legacy_session_refs
 
 # 可选的浏览器工具计时 / 卡死看门狗探针（仅当设置 BROWSER_TOOL_TIMING=1 时安装，
@@ -92,9 +94,9 @@ logger = logging.getLogger("app")
 
 
 def _reload_identity_stores() -> None:
-    """身份迁移会改写 drafts / common_prompts / ui_prefs 里的 agent_id 键；
+    """身份迁移会改写 drafts / common_prompts / ui_prefs / 显示名字典里的 agent_id 键；
     这些 store 在 import 时已经把旧键读进内存，必须重新加载一次。"""
-    for store in (draft_store, common_prompt_store, ui_prefs_store):
+    for store in (draft_store, common_prompt_store, ui_prefs_store, thread_name_store):
         try:
             store.reload()
         except Exception:  # noqa: BLE001
@@ -144,6 +146,16 @@ async def lifespan(_app: FastAPI):
         logger.exception("身份统一（agent_id/checkpoint 数据库按名称改名）失败")
     finally:
         _reload_identity_stores()
+    # 旧版「会话显示名」是前端 localStorage 字典（镜像在 ui_prefs.json）。
+    # 一次性迁入后端维护的独立薄字典；失败保留旧键，下次启动重试。
+    try:
+        migrated_names = thread_name_service.migrate_legacy_ui_prefs(
+            thread_name_store, ui_prefs_store
+        )
+        if migrated_names:
+            logger.info("[thread-name] 已迁移 %s 个 multi-agent 的旧显示名字典", migrated_names)
+    except Exception:  # noqa: BLE001
+        logger.exception("迁移旧会话显示名字典失败")
     # 常用 prompt 指针化迁移：旧版 common_prompts.json 存的是「文本副本」，新版本存
     # 「指向全局库条目的 id」。老数据在这里一次性升级，之后主界面改内容会话会一起变。
     try:

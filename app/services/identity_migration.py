@@ -45,7 +45,7 @@ from app.config.db_names import (
     validate_database_name,
 )
 from app.config.store import ConfigStore
-from app.services import pg_databases
+from app.services import pg_databases, thread_names
 from app.services.pg_service import parse_conn_host_port
 
 logger = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def _migrate_ui_prefs(path: Path, old: str, new: str) -> bool:
         return False
     changed = False
 
-    for prefix in ("hidden_threads_", "show_hidden_"):
+    for prefix in ("hidden_threads_", "show_hidden_", "thread_alias_"):
         old_key, new_key = prefix + old, prefix + new
         if old_key not in data:
             continue
@@ -375,6 +375,7 @@ def _migrate_local_data(config_dir: Path, old: str, new: str) -> None:
     _migrate_store_migration_agents(Path(config_dir), old, new)
     _migrate_snapshot_dir(old, new)
     _migrate_browser_profiles(config_dir, old, new)
+    thread_names.migrate_agent_key_file(config_dir, old, new)
 
 
 def _rewrite_config(config_store: ConfigStore, old_cfg, new_id: str) -> None:

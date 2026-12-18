@@ -842,7 +842,7 @@ const I18N_EN = {
   "会话名称": "Session name",
   "快照名称不能为空": "Snapshot name cannot be empty",
   "已重命名": "Renamed",
-  // 会话显示名称（重命名 / 新建会话）相关文案。显示名称只存在本机，不动后端 thread 名。
+  // 会话显示名称（重命名 / 新建会话）相关文案。显示名由后端薄字典维护，不动后端 thread 名。
   "重命名会话": "Rename session",
   "会话显示名称": "Session display name",
   "会话显示名称不能为空": "Session display name cannot be empty",
@@ -861,7 +861,7 @@ const I18N_EN = {
   "名称「{name}」已经被另一个会话用作显示名称，它对应的实际名称是「{act}」。": "The name '{name}' is already used as the display name of another session, whose actual name is '{act}'.",
   "命名冲突：显示名称「{name}」已经被另一个会话占用（那个会话的实际名称是「{act}」）。": "Naming conflict: the display name '{name}' is already taken by another session (whose actual name is '{act}').",
   "显示重命名按钮": "Show rename button",
-  "开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称只存在本机，不会改动后端 thread 名与历史数据。关闭后该按钮不再显示（已改好的显示名称仍然保留）。": "When enabled, a 'Rename' button appears to the left of 'Hide' for every session in the session list, letting you change that session's display name; display names are stored locally only and never change the backend thread name or history. When disabled, the button is hidden (display names you already set are kept).",
+  "开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称由后端单独保存，不会改动实际 thread 名与历史数据，导出/导入时会一并携带。关闭后该按钮不再显示（已改好的显示名称仍然保留）。": "When enabled, a 'Rename' button appears to the left of 'Hide' for every session in the session list, letting you change that session's display name; display names are kept separately by the backend and never change the actual thread name or history, and are carried along through export/import. When disabled, the button is hidden (display names you already set are kept).",
   "重命名按钮颜色": "Rename button color",
   "会话列表里「重命名」按钮的边框与文字颜色（底色固定为白色）。点击色块可自定义，默认黑色。仅在上面的「显示重命名按钮」开启时可见。": "Border and text color of the 'Rename' button in the session list (the background stays white). Click the swatch to customize; black by default. Only visible when 'Show rename button' above is enabled.",
   "等待确认…": "Awaiting confirmation…",
@@ -1014,6 +1014,8 @@ const I18N_EN = {
   "已导入 {n} 个会话到「{name}」": "{n} conversation(s) imported into “{name}”",
   "有 {n} 个会话导入失败": "{n} conversation(s) failed to import",
   "会话「{a}」已重命名为「{b}」（本机已有同名会话）": "“{a}” was renamed to “{b}” because a conversation with that name already exists",
+  "会话「{a}」的显示名与已有会话冲突，已改为「{b}」": "The display name of “{a}” conflicted with an existing conversation and was changed to “{b}”",
+  "会话「{a}」已导入，但显示名未恢复（{err}），可在会话列表里手动重命名。": "“{a}” was imported, but its display name was not restored ({err}). You can rename it manually in the conversation list.",
   "请选择要导入到哪个本机配置": "Please choose which local config to import into",
   "附着参考会话": "Attach reference conversation",
   "取消参考会话附着": "Detach reference conversation",
@@ -1054,4 +1056,3 @@ function setLang(l) {
   localStorage.setItem("lang", l);
   render();
 }
-

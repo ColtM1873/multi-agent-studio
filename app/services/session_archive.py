@@ -261,6 +261,12 @@ def build_archive(
             {
                 "thread_id": str(session.get("thread_id") or ""),
                 "name": str(session.get("name") or session.get("thread_id") or ""),
+                # 会话的当前显示名（未改名的会话也写，等于 thread_id）。
+                # 只新增可选字段，format_version 保持 2：旧程序忽略它仍可导入会话，
+                # 新程序遇到没有该字段的旧档案时回退到导入后的 thread_id。
+                "display_name": str(
+                    session.get("display_name") or session.get("thread_id") or ""
+                ),
                 "message_count": int(session.get("message_count") or 0),
                 "checkpoint_count": int(session.get("checkpoint_count") or 0),
                 "last_updated": str(session.get("last_updated") or ""),

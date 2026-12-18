@@ -184,6 +184,7 @@ def check_archive(payload: dict, tmp: Path) -> None:
     assert archive["manifest"]["agent"]["name"] == "验证 Agent"
     assert archive["agent_config"]["main_agent"]["api_key"] == "sk-secret-key"
     assert len(archive["sessions"]) == 1
+    assert archive["sessions"][0]["display_name"] == "验证会话"
     assert archive["sessions"][0]["payload"]["namespaces"]["worker"], "会话数据丢失"
     assert "主 agent 历史" in archive["sessions"][0]["conversation"]
 

@@ -62,11 +62,22 @@ class FakeChatManager:
     # 让 _is_lite() 为真 → 走「不碰 PostgreSQL」的分支
     __module__ = "lite.app.chat_lite"
 
-    def __init__(self):
+    def __init__(self, name_store=None):
         self.threads: dict[str, dict[str, dict]] = {}
+        self.name_store = name_store
 
     async def list_threads(self, agent_id: str):
-        return [{"thread_id": tid, "checkpoints": 1, "last_updated": ""} for tid in self.threads.get(agent_id, {})]
+        rows = [
+            {"thread_id": tid, "checkpoints": 1, "last_updated": ""}
+            for tid in self.threads.get(agent_id, {})
+        ]
+        if self.name_store is None:
+            return rows
+        from app.services import thread_names
+
+        return thread_names.attach_display_names(
+            rows, self.name_store.get(agent_id)
+        )
 
     async def export_thread_checkpoints(self, agent_id: str, thread_id: str):
         payload = self.threads.get(agent_id, {}).get(thread_id)
@@ -100,11 +111,15 @@ class FakeChatManager:
 def install_fakes(tmp: Path):
     """在 sys.modules 里塞假 app.deps / app.api.agents，再导入被测路由。"""
     fake_store = FakeConfigStore(tmp)
-    fake_chat = FakeChatManager()
+    from app.services.thread_names import ThreadNameStore
+
+    name_store = ThreadNameStore(tmp / "configs")
+    fake_chat = FakeChatManager(name_store)
 
     deps = types.ModuleType("app.deps")
     deps.config_store = fake_store
     deps.chat_manager = fake_chat
+    deps.thread_name_store = name_store
     deps.BASE_DIR = tmp
     sys.modules["app.deps"] = deps
 
@@ -240,6 +255,7 @@ def check(client: TestClient, tmp: Path, fake_store, fake_chat, st, session_tran
     archive = session_archive.read_archive(export_target.read_bytes())
     assert archive["agent_config"]["name"] == "源配置"
     assert archive["manifest"]["agent"]["sub_agents"][0]["name"] == "worker"
+    assert archive["sessions"][0]["display_name"] == "源会话", "未改名会话也要带有效显示名"
     assert "主 agent 历史" not in (archive["sessions"][0]["conversation"] or ""), "fake 渲染应为空"
     print("  1. 未加密导出：OK")
 
@@ -420,6 +436,141 @@ def check(client: TestClient, tmp: Path, fake_store, fake_chat, st, session_tran
     assert r.json()["skipped"] == ["空会话"], r.json()
     print(" 12. 空会话跳过：OK")
 
+    # 13) 导出带有效显示名；导入时显示名/thread_id 两个维度独立判定
+    name_store = fake_chat.name_store
+    src2 = make_config("导出源", ["worker"])
+    fake_store.save(src2)
+    fake_chat.threads[src2.agent_id] = {
+        "会话一": make_payload("会话一", ["", "worker"]),
+        "会话二": make_payload("会话二", ["", "worker"]),
+    }
+    name_store.set_agent("导出源", {"周报": "会话一"})
+    display_export = tmp / "display_export.zip"
+    win_file_dialog.save_file_dialog = lambda **kwargs: str(display_export)
+    r = client.post(
+        "/api/session-export",
+        json={"agent_id": "导出源", "thread_ids": ["会话一", "会话二"]},
+    )
+    assert r.status_code == 200, r.text
+    exported = session_archive.read_archive(display_export.read_bytes())
+    assert [s["display_name"] for s in exported["sessions"]] == ["周报", "会话二"], exported
+
+    dst2 = make_config("导入目标", ["worker"])
+    fake_store.save(dst2)
+    fake_chat.threads[dst2.agent_id] = {
+        "会话一": make_payload("会话一", ["", "worker"]),
+        "T-独占": make_payload("T-独占", ["", "worker"]),
+        "会话二": make_payload("会话二", ["", "worker"]),
+    }
+    name_store.set_agent(
+        "导入目标",
+        {"别的东西": "会话一", "周报": "T-独占", "别的显示": "会话二"},
+    )
+    r = client.post(
+        "/api/session-import/plan",
+        json={"path": str(display_export), "password": ""},
+    )
+    assert [s.get("display_name") for s in r.json()["sessions"]] == ["周报", "会话二"], r.json()
+    r = client.post(
+        "/api/session-import/apply",
+        json={"path": str(display_export), "password": "", "mode": "existing",
+              "target_agent_id": "导入目标"},
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["imported"] == 2 and res["failed"] == 0, res
+    first, second = res["results"]
+    assert first["thread_id"] == "会话一 (导入)" and first["renamed"] is True, first
+    assert first["display_name"] == "周报 (导入)" and first["display_name_renamed"] is True, first
+    assert first["source_display_name"] == "周报", first
+    assert second["thread_id"] == "会话二 (导入)" and second["renamed"] is True, second
+    # 会话二已改名成「别的显示」，它的旧 thread_id「会话二」不再占显示名，可交叉给导入会话。
+    assert second["display_name"] == "会话二" and second["display_name_renamed"] is False, second
+    got = name_store.get("导入目标")
+    assert got.get("别的东西") == "会话一" and got.get("周报") == "T-独占", got
+    assert got.get("周报 (导入)") == "会话一 (导入)", got
+    assert got.get("会话二") == "会话二 (导入)", got
+    print(" 13. 导出带显示名；导入冲突后缀 / 键值交叉：OK")
+
+    # 14) 显示名写失败：会话内容已导入要成功，结果里报告显示名未恢复
+    fail_file = tmp / "fail_name.zip"
+    fail_file.write_bytes(
+        session_archive.build_archive(
+            agent_config=make_config("失败目标", ["worker"]).model_dump(),
+            manifest={},
+            sessions=[
+                {
+                    "thread_id": "失败会话",
+                    "name": "失败会话",
+                    "display_name": "失败显示",
+                    "message_count": 1,
+                    "last_updated": "",
+                    "payload": make_payload("失败会话", ["", "worker"]),
+                    "conversation": "",
+                }
+            ],
+        )
+    )
+    fail_cfg = make_config("失败目标", ["worker"])
+    fake_store.save(fail_cfg)
+    fake_chat.threads[fail_cfg.agent_id] = {}
+    orig_set_agent = name_store.set_agent
+
+    def _broken_set_agent(*args, **kwargs):
+        raise OSError("disk full (test)")
+
+    name_store.set_agent = _broken_set_agent
+    try:
+        r = client.post(
+            "/api/session-import/apply",
+            json={"path": str(fail_file), "password": "", "mode": "existing",
+                  "target_agent_id": "失败目标"},
+        )
+    finally:
+        name_store.set_agent = orig_set_agent
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["imported"] == 1 and res["results"][0]["ok"] is True, res
+    assert "disk full" in res["results"][0].get("display_name_error", ""), res
+    assert "失败会话" in fake_chat.threads["失败目标"], fake_chat.threads["失败目标"]
+    print(" 14. 显示名写失败如实报告、会话已导入：OK")
+
+    # 15) 新导入会话的 thread_id 恰好等于旧会话的显示名：两边都合法（键值交叉）
+    edge_file = tmp / "edge_name.zip"
+    edge_file.write_bytes(
+        session_archive.build_archive(
+            agent_config=make_config("交叉目标", ["worker"]).model_dump(),
+            manifest={},
+            sessions=[
+                {
+                    "thread_id": "T1",
+                    "name": "T1",
+                    "display_name": "新显示",
+                    "message_count": 1,
+                    "last_updated": "",
+                    "payload": make_payload("T1", ["", "worker"]),
+                    "conversation": "",
+                }
+            ],
+        )
+    )
+    edge_cfg = make_config("交叉目标", ["worker"])
+    fake_store.save(edge_cfg)
+    fake_chat.threads[edge_cfg.agent_id] = {"原会话": make_payload("原会话", ["", "worker"])}
+    name_store.set_agent("交叉目标", {"T1": "原会话"})
+    r = client.post(
+        "/api/session-import/apply",
+        json={"path": str(edge_file), "password": "", "mode": "existing",
+              "target_agent_id": "交叉目标"},
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["results"][0]["thread_id"] == "T1", res
+    assert res["results"][0]["display_name"] == "新显示", res
+    got = name_store.get("交叉目标")
+    assert got == {"T1": "原会话", "新显示": "T1"}, got
+    print(" 15. 新 thread_id 撞旧显示名仍保留键值交叉：OK")
+
 
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="masession_api_"))
@@ -430,7 +581,7 @@ def main() -> None:
             check(client, tmp, fake_store, fake_chat, st, session_transfer)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("OK：会话导出/导入 API 层 12 项全部通过")
+    print("OK：会话导出/导入 API 层 15 项全部通过")
 
 
 if __name__ == "__main__":

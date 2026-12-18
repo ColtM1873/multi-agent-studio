@@ -532,6 +532,7 @@ def _iter_config_conn_strings(base_dir: Path | str):
         "store_migrations",
         "identity_migration",
         "floating_stop_pos",
+        "thread_display_names",
     }
     for path in sorted(cfg_dir.glob("*.json")):
         if path.stem in skip:

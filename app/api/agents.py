@@ -313,6 +313,10 @@ async def delete_agent(agent_id: str):
     except Exception:  # noqa: BLE001 — 释放失败不影响删除本身
         logger.exception("释放 multi-agent 的浏览器 profile 失败 (agent_id=%s)", agent_id)
     config_store.delete(agent_id)
+    try:
+        chat_manager.thread_name_store.remove_agent(agent_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("清理已删除 multi-agent 的会话显示名字典失败 (agent_id=%s)", agent_id)
     return {"ok": True}
 
 

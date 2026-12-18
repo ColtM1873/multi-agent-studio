@@ -32,6 +32,7 @@ _NON_AGENT_STEMS = frozenset(
         "store_migrations",
         "identity_migration",
         "floating_stop_pos",
+        "thread_display_names",
     }
 )
 

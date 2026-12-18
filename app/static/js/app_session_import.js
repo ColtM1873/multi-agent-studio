@@ -43,7 +43,7 @@ function askImportTargetChoice(plan) {
     const same = plan.same_name_config || null;
     const subNames = (plan.exported_agent.sub_agents || []).join("、");
     const sessionLines = (plan.sessions || []).slice(0, 20).map(s =>
-      `<div class="muted" style="font-size:12px;line-height:1.6;">· ${esc(s.name || s.thread_id)}（${s.message_count} ${t("条消息")}）</div>`
+      `<div class="muted" style="font-size:12px;line-height:1.6;">· ${esc(s.display_name || s.name || s.thread_id)}（${s.message_count} ${t("条消息")}）</div>`
     ).join("");
     // 两种语义：
     // ① 加载到本机已有配置 —— 只会把会话并进去，永不新建配置；
@@ -215,6 +215,16 @@ async function startImportSession() {
   (res.results || []).filter(r => r.ok && r.renamed).forEach(r => {
     toast(t("会话「{a}」已重命名为「{b}」（本机已有同名会话）")
       .replace("{a}", r.source_thread_id).replace("{b}", r.thread_id));
+  });
+  (res.results || []).filter(r => r.ok && r.display_name_renamed).forEach(r => {
+    toast(t("会话「{a}」的显示名与已有会话冲突，已改为「{b}」")
+      .replace("{a}", r.source_display_name || r.source_thread_id || r.thread_id)
+      .replace("{b}", r.display_name || r.thread_id));
+  });
+  (res.results || []).filter(r => r.ok && r.display_name_error).forEach(r => {
+    toast(t("会话「{a}」已导入，但显示名未恢复（{err}），可在会话列表里手动重命名。")
+      .replace("{a}", r.display_name || r.thread_id)
+      .replace("{err}", r.display_name_error), true);
   });
   if (res.ok) {
     settingsCache = null;
@@ -814,4 +824,3 @@ function injectExportButtons(rootEl) {
     block.appendChild(wrap);
   });
 }
-

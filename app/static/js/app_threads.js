@@ -5,144 +5,59 @@
 
 "use strict";
 
-/* ================= 会话显示名称（每 multi-agent 一份「显示名称 → 实际名称」字典） =================
-   需求：给会话加重命名，但**不碰 checkpoint 数据库、也不动后端 thread 名**。
-   做法：每个 multi-agent 维护一份字典映射，存 localStorage（经 ui_prefs_bridge 落盘到
-   configs/ui_prefs.json，与「隐藏会话 / 卡片外观」同一条本机偏好通道）：
-       { "显示名称": "实际名称(thread_id)", ... }
-   约束（同一个 multi-agent 内）：
-     · 所有键（显示名称）不可重复 —— 字典本身的要求；
-     · 所有值（实际名称）不可重复 —— 后端 thread 名唯一；
-     · 键与值之间允许重名 —— {A: A} 合法，{A: B, B: D} 也合法。
-   没有登记过的会话（老会话 / 导入的会话）显示名称 = 实际名称（thread_id）。
-   新建会话时用户填的是「实际名称」，键自动跟值一致；重命名只改键。
-   任何冲突都用人话说明原因：用户只看得到显示名称，未必记得自己定义过的实际名称。 */
-const THREAD_ALIAS_PREFIX = "thread_alias_";
+/* ================= 会话显示名称（后端薄字典的只读缓存） =================
+   显示名由后端维护：每个 multi-agent 一份「显示名 → 实际名称 thread_id」薄字典，
+   存在后端管理的独立本地 JSON 文件中（不是会话数据库，也不是 ui_prefs.json）。
+   后端 /threads 与 /api/sessions 直接返回每项的有效 display_name；前端不再读写
+   localStorage 的 thread_alias_<agentId>。这里只缓存后端数据，供标题等同步展示点用。
+   缓存按 agent_id 分组；列表/会话状态返回时刷新，重命名/导入成功后由响应更新。 */
+const threadDisplayNameCache = new Map();
 
-function threadAliasKeyOf(agentId) { return THREAD_ALIAS_PREFIX + String(agentId || ""); }
-
-/** 读该 multi-agent 的映射（脏数据规整：键值都转字符串，空键 / 空值丢弃）。 */
-function threadAliasMap(agentId) {
-  const raw = loadJsonPref(threadAliasKeyOf(agentId), {});
-  const out = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  Object.keys(raw).forEach((disp) => {
-    const name = String(disp || "");
-    const act = String(raw[disp] == null ? "" : raw[disp]);
-    if (!name || !act) return;
-    out[name] = act;
-  });
-  return out;
-}
-
-/** 写该 multi-agent 的映射。属于关键状态，立即推一次后端（不等 250ms 防抖）。 */
-function saveThreadAliasMap(agentId, map) {
-  saveJsonPref(threadAliasKeyOf(agentId), map);
-  syncUiPrefNow(threadAliasKeyOf(agentId));
-}
-
-/** 丢掉「实际名称对应的会话已不存在」的条目（会话删除后释放名称）、重复的值（脏数据），
-    以及「显示名称与一个【未被改名】会话的实际名称撞车」的条目——后者只有一种来源：先改名
-    占用了某个名字，之后又导入了实际名称就叫这个名字的会话；这时列表里会出现两条同名会话。
-    注意不能一刀切：需求明确允许「键与值重名」，{A: B, B: D} 里键 B 就等于另一个条目的值 B，
-    但它对应的会话早已被改名成 A，列表里并不会出现两条同名会话，必须保留。
-    传 threads 全量列表（含隐藏会话）才清理；不传 = 只读取不清理。 */
-function pruneThreadAliasMap(agentId, threads) {
-  const map = threadAliasMap(agentId);
-  if (!Array.isArray(threads)) return map;
-  const ids = new Set(threads.map((th) => String(th.thread_id)));
-  const aliased = new Set(Object.values(map));   // 已有显示名称登记的会话（列表里不会用 thread_id 显示）
-  const seen = new Set();
-  const next = {};
-  let changed = false;
-  Object.keys(map).forEach((disp) => {
-    const act = map[disp];
-    // disp !== act：{A: A} 这种「显示名称 = 自己的实际名称」合法，不能被误删
-    const clashWithOtherActual = disp !== act && ids.has(disp) && !aliased.has(disp);
-    if (!ids.has(act) || seen.has(act) || clashWithOtherActual) { changed = true; return; }
-    seen.add(act);
-    next[disp] = act;
-  });
-  if (changed) saveThreadAliasMap(agentId, next);
-  return next;
-}
-
-/** 该会话的显示名称；没登记过就回退成实际名称（thread_id）本身。 */
-function threadDisplayName(agentId, threadId) {
+function rememberThreadName(agentId, threadId, displayName) {
+  const aid = String(agentId || "");
   const tid = String(threadId || "");
-  const map = threadAliasMap(agentId);
-  const hit = Object.keys(map).find((disp) => map[disp] === tid);
-  return hit || tid;
+  if (!aid || !tid) return;
+  let m = threadDisplayNameCache.get(aid);
+  if (!m) { m = new Map(); threadDisplayNameCache.set(aid, m); }
+  m.set(tid, String(displayName || tid));
 }
 
-/** 列表渲染用的反查表 { 实际名称: 显示名称 }（一次读完，避免每行都读 localStorage）。 */
+function rememberThreadNames(agentId, threads) {
+  (threads || []).forEach((th) => {
+    if (!th) return;
+    rememberThreadName(agentId, th.thread_id, th.display_name || th.thread_id);
+  });
+}
+
+function forgetThreadName(agentId, threadId) {
+  const m = threadDisplayNameCache.get(String(agentId || ""));
+  if (m) m.delete(String(threadId || ""));
+}
+
+function threadDisplayName(agentId, threadId) {
+  const m = threadDisplayNameCache.get(String(agentId || ""));
+  const tid = String(threadId || "");
+  return (m && m.get(tid)) || tid;
+}
+
+/** 列表渲染用：读缓存得到 { thread_id: display_name }（缓存由列表/改名响应刷新）。 */
 function threadDisplayNameMap(agentId, threads) {
-  const map = pruneThreadAliasMap(agentId, threads);
   const rev = {};
-  (threads || []).forEach((th) => { rev[String(th.thread_id)] = String(th.thread_id); });
-  Object.keys(map).forEach((disp) => { rev[map[disp]] = disp; });
+  (threads || []).forEach((th) => {
+    rev[String(th.thread_id)] = threadDisplayName(agentId, th.thread_id);
+  });
   return rev;
 }
 
-/** 登记一条映射（一个实际名称只保留一个显示名称：先摘掉旧键再写）。 */
-function threadAliasSet(agentId, display, actual) {
-  const map = threadAliasMap(agentId);
-  Object.keys(map).forEach((disp) => { if (map[disp] === actual) delete map[disp]; });
-  map[display] = actual;
-  saveThreadAliasMap(agentId, map);
-}
-
-/** 删除某会话的显示名称登记（会话被删除时调用，把名称释放出来）。 */
-function threadAliasRemove(agentId, actual) {
-  const map = threadAliasMap(agentId);
-  let changed = false;
-  Object.keys(map).forEach((disp) => {
-    if (map[disp] === actual) { delete map[disp]; changed = true; }
-  });
-  if (changed) saveThreadAliasMap(agentId, map);
-}
-
-/** 新建会话的命名校验：可用返回 ""，冲突返回人话原因（多行、只讲原因，不再带通用规则尾巴）。
-    新建时「键 = 值 = 用户输入」，所以输入既不能撞别人的显示名称，也不能撞别人的实际名称。 */
-function threadCreateConflict(agentId, name, threads) {
-  const map = pruneThreadAliasMap(agentId, threads);
-  const ids = new Set((threads || []).map((th) => String(th.thread_id)));
-  const actualTaken = ids.has(name);
-  const keyOwner = Object.prototype.hasOwnProperty.call(map, name) ? map[name] : null;
-  const shown = Object.keys(map).find((disp) => map[disp] === name) || name;
-
-  const reasons = [];
-  if (actualTaken) {
-    // 注意：这个句子里 {name} 出现两次，String.replace 只换第一处，必须全量替换
-    reasons.push(shown === name
-      ? t("名称「{name}」已经是一个已有会话的实际名称（后端 thread 名），那个会话现在也显示为「{name}」。").split("{name}").join(name)
-      : t("名称「{name}」已经是一个已有会话的实际名称（后端 thread 名），那个会话现在显示为「{shown}」。").replace("{name}", name).replace("{shown}", shown));
-  }
-  // 键冲突：这个字符串已经被别的会话用作显示名称（同一会话同时命中键与值时不重复说一遍）
-  if (keyOwner && !(actualTaken && keyOwner === name)) {
-    reasons.push(t("名称「{name}」已经被另一个会话用作显示名称，它对应的实际名称是「{act}」。").replace("{name}", name).replace("{act}", keyOwner));
-  }
-  return reasons.map((r) => "· " + r).join("\n");
-}
-
-/** 重命名的命名校验：只改显示名称（键），所以只检查「其它会话的显示名称」是否已占用。
-    重命名允许与某个会话的实际名称重名（这是需求明确允许的）。 */
-function threadRenameConflict(agentId, threadId, name, threads) {
-  const map = pruneThreadAliasMap(agentId, threads);
-  const tid = String(threadId || "");
-  const aliased = new Set(Object.values(map));
-  // 显示名称 → 实际名称：其它会话的显示名称（未登记的会话回退成自己的 thread_id）
-  const takenBy = new Map();
-  Object.keys(map).forEach((disp) => { if (map[disp] !== tid) takenBy.set(disp, map[disp]); });
-  (threads || []).forEach((th) => {
-    const id = String(th.thread_id);
-    if (id === tid || aliased.has(id) || takenBy.has(id)) return;
-    takenBy.set(id, id);
-  });
-  if (!takenBy.has(name)) return "";
-  const act = takenBy.get(name);
-  return t("命名冲突：显示名称「{name}」已经被另一个会话占用（那个会话的实际名称是「{act}」）。")
-    .replace("{name}", name).replace("{act}", act);
+/** 进入聊天页/附着参考会话时，若缓存还没有该会话的显示名，从后端会话列表补一次。 */
+async function ensureThreadDisplayName(agentId, threadId) {
+  const m = threadDisplayNameCache.get(String(agentId || ""));
+  if (m && m.has(String(threadId || ""))) return threadDisplayName(agentId, threadId);
+  try {
+    const list = await api(`/api/agents/${encodeURIComponent(agentId)}/threads`);
+    rememberThreadNames(agentId, list);
+  } catch (e) { /* 取不到就先用 thread_id 展示，不挡界面 */ }
+  return threadDisplayName(agentId, threadId);
 }
 
 /* ================= 视图3：Thread 列表 ================= */
@@ -238,6 +153,7 @@ async function renderThreadsView() {
     }
   }
   if (!alive()) return; // 列表回来时页面已经换人了：这份数据必须丢掉
+  rememberThreadNames(agentId, threads);
 
   const hiddenKey = "hidden_threads_" + agentId;
   const showKey = "show_hidden_" + agentId;
@@ -415,7 +331,7 @@ async function renderThreadsView() {
               ? ""
               : ` title="${esc(t("实际名称：{name}").replace("{name}", th.thread_id))}"`;
             // 重命名按钮：黑框黑字白底，位置在「隐藏」左边（进阶设置里可整体隐藏）。
-            // 重命名只改本机显示名称、不碰后端，故会话运行中/待验收时也允许（不像隐藏/删除要置灰）。
+            // 重命名只改后端薄字典里的显示名、不动实际 thread_id/历史，故运行中/待验收时也允许。
             const renameHtml = (!exportSelecting && renameBtnOn)
               ? `<button class="btn card-btn card-btn-rename small" data-rename="${esc(th.thread_id)}" title="${t("修改会话的显示名称（不会改动后端会话名与历史）")}">${t("重命名")}</button>`
               : "";
@@ -713,27 +629,23 @@ async function createNewThread(getThreads) {
   for (;;) {
     const tid = await askThreadName(prefill);
     if (!tid) return;               // 取消：留在会话列表界面
-    let threads = (typeof getThreads === "function") ? getThreads() : null;
-    if (!Array.isArray(threads)) {
-      try { threads = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads`); }
-      catch (e) { toast(e.message, true); return; }
-    }
-    const conflict = threadCreateConflict(S.agentId, tid, threads);
-    if (conflict) {
-      prefill = tid;                // 重试时把刚才的名字留在输入框里，便于改一两个字符
-      const choice = await askThreadNameConflict(conflict);
-      if (choice !== "retry") return;
-      continue;                     // 重试：关掉冲突浮层，退回名称输入浮层
-    }
-    // 先在后端登记会话，确保即使不发消息，退出后也仍在会话列表中
+    // 名称冲突由后端统一判定（实际名与显示名两个维度）；409 时回到冲突浮层。
+    let created = null;
     try {
-      await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads`, {
+      created = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads`, {
         method: "POST",
         body: JSON.stringify({ thread_id: tid }),
       });
-    } catch (e) { toast(e.message, true); return; }
-    // 键自动跟值一致：登记显示名称（新建会话一定满足 {值: 值}，不会和别的会话撞车）
-    threadAliasSet(S.agentId, tid, tid);
+    } catch (e) {
+      if (e.status === 409) {
+        prefill = tid;              // 重试时把刚才的名字留在输入框里，便于改一两个字符
+        const choice = await askThreadNameConflict(e.message);
+        if (choice !== "retry") return;
+        continue;                   // 重试：关掉冲突浮层，退回名称输入浮层
+      }
+      toast(e.message, true); return;
+    }
+    rememberThreadName(S.agentId, tid, (created && created.display_name) || tid);
     goChat(S.agentId, S.agentName, tid);
     return;
   }
@@ -745,7 +657,7 @@ async function deleteThread(tid) {
   try {
     await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(tid)}`, { method: "DELETE" });
     // 会话已删 → 释放它占用的显示名称（否则这个名字会被一条不存在的会话永久占着）
-    threadAliasRemove(S.agentId, tid);
+    forgetThreadName(S.agentId, tid);
     toast(t("已删除"));
     renderThreadsView();
   }
@@ -753,9 +665,8 @@ async function deleteThread(tid) {
 }
 
 /* ── 会话重命名弹窗 ───────────────────────────────────────────────
-   只改「显示名称」（本机映射的键），实际名称（后端 thread 名）与历史数据一律不动。
-   冲突说明直接显示在输入框下方，避免 toast 一闪而过看不清；保存后由调用方原地重绘列表。
-   threads 传会话列表（校验「显示名称是否已被别的会话占用」时用）。 */
+   只改后端薄字典里的「显示名称」，实际名称（后端 thread 名）与历史数据一律不动。
+   冲突校验在后端；错误说明直接显示在输入框下方，保存后由调用方原地重绘列表。 */
 function openThreadRenameModal(agentId, threadId, currentDisplay, threads, after) {
   const mask = document.createElement("div");
   mask.className = "modal-mask";
@@ -788,16 +699,27 @@ function openThreadRenameModal(agentId, threadId, currentDisplay, threads, after
   mask.querySelector("#threadRenameCancel").onclick = close;
   mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
 
-  const save = () => {
+  let saving = false;
+  const save = async () => {
     const name = (input.value || "").trim();
     if (!name) { showErr(t("会话显示名称不能为空")); return; }
     if (name === currentDisplay) { close(); return; }
-    const conflict = threadRenameConflict(agentId, threadId, name, threads);
-    if (conflict) { showErr(conflict); return; }
-    threadAliasSet(agentId, name, threadId);
-    close();
-    toast(t("已重命名"));
-    if (after) after();
+    if (saving) return;
+    saving = true;
+    try {
+      const res = await api(
+        `/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/rename`,
+        { method: "POST", body: JSON.stringify({ display_name: name }) }
+      );
+      rememberThreadName(agentId, threadId, (res && res.display_name) || name);
+      close();
+      toast(t("已重命名"));
+      if (after) after();
+    } catch (e) {
+      showErr(e.message);
+    } finally {
+      saving = false;
+    }
   };
   mask.querySelector("#threadRenameSave").onclick = save;
   input.addEventListener("input", () => showErr(""));
@@ -807,4 +729,3 @@ function openThreadRenameModal(agentId, threadId, currentDisplay, threads, after
   });
   requestAnimationFrame(() => { try { input.focus(); input.select(); } catch (e) { /* ignore */ } });
 }
-

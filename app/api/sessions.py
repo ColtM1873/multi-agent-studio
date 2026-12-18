@@ -25,6 +25,10 @@ async def list_sessions():
     def enrich():
         # ID138：浏览器占用数据改由 /api/browser/occupied + SSE 推送提供，
         # 这里只补齐会话自身的展示字段；接口不再随 2 秒轮询携带浏览器数据。
+        try:
+            from app.deps import thread_name_store
+        except Exception:  # noqa: BLE001
+            thread_name_store = None
         for item in sessions:
             if not item.get("agent_name"):
                 try:
@@ -33,6 +37,13 @@ async def list_sessions():
                     item["agent_name"] = config_store.load(item["agent_id"]).name
                 except Exception:  # noqa: BLE001
                     item["agent_name"] = item["agent_id"]
+            if thread_name_store is not None:
+                try:
+                    item["display_name"] = thread_name_store.effective_name(
+                        item["agent_id"], item["thread_id"]
+                    )
+                except Exception:  # noqa: BLE001
+                    item["display_name"] = item.get("thread_id") or ""
         return sessions
 
     # 配置读取放到线程池，避免未来改动阻塞事件循环。

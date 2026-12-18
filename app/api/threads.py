@@ -20,6 +20,10 @@ class CreateThreadBody(BaseModel):
     thread_id: str
 
 
+class RenameThreadBody(BaseModel):
+    display_name: str
+
+
 class RetractBody(BaseModel):
     """撤回请求体（可省略）。
 
@@ -51,8 +55,28 @@ async def create_thread(agent_id: str, body: CreateThreadBody):
     thread_id = body.thread_id.strip()
     if not thread_id:
         raise HTTPException(status_code=400, detail="会话名称不能为空")
-    await chat_manager.register_thread(agent_id, thread_id)
-    return {"ok": True, "thread_id": thread_id}
+    from app.services.thread_names import ThreadNameError
+
+    try:
+        created = await chat_manager.create_thread(agent_id, thread_id)
+    except ThreadNameError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return {"ok": True, **created}
+
+
+@router.post("/{thread_id}/rename")
+async def rename_thread(agent_id: str, thread_id: str, body: RenameThreadBody):
+    """只改显示名（后端薄字典），不改实际 thread_id 与会话历史。"""
+    _load(agent_id)
+    from app.services.thread_names import ThreadNameError
+
+    try:
+        renamed = await chat_manager.rename_thread(
+            agent_id, thread_id, body.display_name
+        )
+    except ThreadNameError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return {"ok": True, **renamed}
 
 
 @router.delete("/{thread_id}")

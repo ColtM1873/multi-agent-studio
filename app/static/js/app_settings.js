@@ -749,7 +749,7 @@ async function openAdvancedSettings() {
         <label class="toggle"><input type="checkbox" id="adv_msg_drawer_sub_center" ${msgDrawerSubCenterInitial ? "checked" : ""}><span class="track"></span></label>
       </div>
       <div class="switch-row">
-        <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称只存在本机，不会改动后端 thread 名与历史数据。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
+        <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称由后端单独保存，不会改动实际 thread 名与历史数据，导出/导入时会一并携带。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_thread_rename" ${s.show_thread_rename_button !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
       <div class="muted" style="margin:10px 0 2px;">${t("常用 prompt")}</div>
@@ -2480,4 +2480,3 @@ async function openToolResultDisplaySettings() {
     } catch (e) { toast(e.message, true); }
   };
 }
-

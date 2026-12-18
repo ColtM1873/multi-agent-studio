@@ -138,6 +138,10 @@ async function refreshSessions() {
     } catch (e) {
       return sessionSnapshot;
     }
+    // 后端在每项上带有效显示名；同步进缓存，供会话页标题、悬浮球等同步读取。
+    (sessionSnapshot.sessions || []).forEach((s) => {
+      if (s && s.display_name) rememberThreadName(s.agent_id, s.thread_id, s.display_name);
+    });
     updateSessionBall();
     syncAgentCardStates();
     // 会话页顶栏的浏览器颜色标识跟着同一份快照刷新（浏览器开了/关了都会自动更新）。
@@ -301,7 +305,7 @@ function updateSessionBallPanel() {
     const done = s.status === "completed";
     const statusText = done ? t("已经完工") : t("正在进行");
     return `<div class="session-ball-row ${done ? "done" : "running"}" data-a="${esc(s.agent_id)}" data-t="${esc(s.thread_id)}">
-      <span class="session-ball-row-name">@${esc(s.agent_name || s.agent_id)} - ${esc(threadDisplayName(s.agent_id, s.thread_id))}</span>
+      <span class="session-ball-row-name">@${esc(s.agent_name || s.agent_id)} - ${esc(s.display_name || threadDisplayName(s.agent_id, s.thread_id))}</span>
       <span class="session-ball-row-state">${statusText}</span>
     </div>`;
   }).join("");
@@ -1162,4 +1166,3 @@ function openChatWs(content, proactive = false, subAgent = null, summaryPercent 
         : { type: "send", content };
   return stream.sendCommand(command);
 }
-

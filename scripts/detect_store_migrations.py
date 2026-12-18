@@ -27,6 +27,7 @@ IGNORED = {
     "drafts.json",
     "store_migrations.json",
     "identity_migration.json",
+    "thread_display_names.json",
     "default.json",
 }
 

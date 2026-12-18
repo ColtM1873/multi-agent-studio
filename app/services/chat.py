@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import AsyncExitStack
 
 from langchain_core.messages import HumanMessage
@@ -15,8 +16,12 @@ from app.runtime.streaming import has_unanswered_human_tail as run_graph_has_una
 from app.runtime.streaming import repair_tool_results as run_graph_tool_repair
 from app.runtime.streaming import run_agent_stream
 from app.services import retract as retract_service
+from app.services import thread_names as thread_name_rules
 from app.services import threads as threads_service
+from app.services.thread_names import ThreadNameError, ThreadNameStore
 from app.services.messages_json import dict_to_message
+
+logger = logging.getLogger(__name__)
 
 
 def make_user_input(text: str) -> dict:
@@ -165,8 +170,12 @@ class AgentRuntime:
 
 
 class ChatManager:
-    def __init__(self, config_store: ConfigStore):
+    def __init__(
+        self, config_store: ConfigStore, thread_name_store: ThreadNameStore | None = None
+    ):
         self.config_store = config_store
+        # 显示名薄字典由后端单独维护（独立本地 JSON，不在会话数据库里）。
+        self.thread_name_store = thread_name_store or ThreadNameStore(config_store._dir)
         self._runtimes: dict[str, AgentRuntime] = {}
         # 纯本地历史操作（编辑历史消息 / 删除全部历史）专用的「不连接 MCP」运行时。
         # 单独一张表：它建出来的子图工具集和常驻运行时不同，绝不能混用。
@@ -294,17 +303,89 @@ class ChatManager:
             await runtime.close()
 
     # ── 线程数据访问（转发） ────────────────────────────────────
+    def decorate_threads_with_display_names(
+        self, agent_id: str, threads: list[dict]
+    ) -> list[dict]:
+        """给线程条目补有效显示名；顺手清掉已失效的旧字典条目。"""
+        live_ids = {str(t.get("thread_id") or "") for t in (threads or [])}
+        mapping = self.thread_name_store.get(agent_id)
+        clean = thread_name_rules.clean_mapping(mapping, live_ids)
+        if clean != mapping:
+            try:
+                self.thread_name_store.set_agent(agent_id, clean)
+            except Exception:  # noqa: BLE001 — 字典清理失败不挡住会话列表
+                logger.exception("清理会话显示名字典失败 (agent=%s)", agent_id)
+        return thread_name_rules.attach_display_names(threads, clean)
+
     async def list_threads(self, agent_id: str) -> list[dict]:
         config = self.config_store.load(agent_id)
-        return await threads_service.list_threads(config.checkpoint_conn_string)
+        threads = await threads_service.list_threads(config.checkpoint_conn_string)
+        return self.decorate_threads_with_display_names(agent_id, threads)
 
     async def register_thread(self, agent_id: str, thread_id: str) -> None:
         config = self.config_store.load(agent_id)
         await threads_service.register_thread(config.checkpoint_conn_string, thread_id)
 
+    async def create_thread(self, agent_id: str, thread_id: str) -> dict:
+        """新建会话：实际名/显示名都不允许与已有会话冲突，校验统一在后端。"""
+        name = str(thread_id or "").strip()
+        if not name:
+            raise ThreadNameError("会话名称不能为空", 400)
+        threads = await self.list_threads(agent_id)
+        conflict = thread_name_rules.create_conflict(threads, name)
+        if conflict["actual_taken"] or conflict["display_name_taken"]:
+            raise ThreadNameError(
+                thread_name_rules.create_conflict_message(name, conflict), 409
+            )
+        await self.register_thread(agent_id, name)
+        return {"thread_id": name, "display_name": name}
+
+    async def rename_thread(
+        self, agent_id: str, thread_id: str, display_name: str
+    ) -> dict:
+        """只改显示名：实际 thread_id、历史都不动。"""
+        tid = str(thread_id or "")
+        threads = await self.list_threads(agent_id)
+        if not any(str(t.get("thread_id") or "") == tid for t in threads):
+            raise ThreadNameError("会话不存在", 404)
+        code, message = thread_name_rules.validate_new_display_name(display_name)
+        if code:
+            raise ThreadNameError(message, 400)
+        new_name = str(display_name or "").strip()
+        current = next(
+            str(t.get("display_name") or t.get("thread_id") or "")
+            for t in threads
+            if str(t.get("thread_id") or "") == tid
+        )
+        if new_name == current:
+            return {"thread_id": tid, "display_name": current}
+        conflict = thread_name_rules.rename_conflict(threads, tid, new_name)
+        if conflict:
+            raise ThreadNameError(
+                thread_name_rules.rename_conflict_message(new_name, conflict), 409
+            )
+
+        live_ids = {str(t.get("thread_id") or "") for t in threads}
+        mapping = self.thread_name_store.get(agent_id)
+        clean = thread_name_rules.clean_mapping(mapping, live_ids)
+        next_mapping = {disp: act for disp, act in clean.items() if act != tid}
+        if new_name != tid:
+            next_mapping[new_name] = tid
+        next_mapping = thread_name_rules.clean_mapping(next_mapping, live_ids)
+        self.thread_name_store.set_agent(agent_id, next_mapping)
+        return {"thread_id": tid, "display_name": new_name}
+
+    def forget_thread_display_name(self, agent_id: str, thread_id: str) -> None:
+        """删除会话后释放它的显示名（失败只记日志，列表自愈会再清）。"""
+        try:
+            self.thread_name_store.remove_thread(agent_id, thread_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("释放会话显示名失败 (agent=%s thread=%s)", agent_id, thread_id)
+
     async def delete_thread(self, agent_id: str, thread_id: str) -> None:
         config = self.config_store.load(agent_id)
         await threads_service.delete_thread(config.checkpoint_conn_string, thread_id)
+        self.forget_thread_display_name(agent_id, thread_id)
 
     async def thread_history(
         self, agent_id: str, thread_id: str, *, retractable: bool = True

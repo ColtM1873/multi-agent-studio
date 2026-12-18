@@ -64,7 +64,8 @@ class LiteChatManager(ChatManager):
 
     async def list_threads(self, agent_id: str) -> list[dict]:
         if self._use_sqlite():
-            return await sqlite_store.list_threads(agent_id)
+            threads = await sqlite_store.list_threads(agent_id)
+            return self.decorate_threads_with_display_names(agent_id, threads)
         return await super().list_threads(agent_id)
 
     async def register_thread(self, agent_id: str, thread_id: str) -> None:
@@ -76,6 +77,7 @@ class LiteChatManager(ChatManager):
     async def delete_thread(self, agent_id: str, thread_id: str) -> None:
         if self._use_sqlite():
             await sqlite_store.delete_thread(agent_id, thread_id)
+            self.forget_thread_display_name(agent_id, thread_id)
             return
         await super().delete_thread(agent_id, thread_id)
 

@@ -200,9 +200,9 @@ class Settings(BaseModel):
     # 原始密码**，导入时输入同样的原文即可。
     export_session_password: str = ""
     # 会话列表是否显示「重命名」按钮（默认开启）。开启后，每个会话的「隐藏」按钮左侧
-    # 多一个「重命名」按钮，用来修改该会话的**显示名称**——显示名称只存在本机
-    # （localStorage，经 ui_prefs_bridge 落盘到 configs/ui_prefs.json），不改数据库、
-    # 也不改后端 thread 名，故纯前端显示开关，不参与图编译，无需 invalidate_all。
+    # 多一个「重命名」按钮，用来修改该会话的**显示名称**——显示名由后端薄字典
+    # （configs/thread_display_names.json）维护，不改会话数据库、也不改 thread 名；
+    # 该字段只是纯显示开关，不参与图编译，无需 invalidate_all。
     show_thread_rename_button: bool = True
     # 「重命名」按钮的边框与文字颜色（底色固定白色）。默认近黑色；纯前端样式设置，
     # 不参与图编译，无需 invalidate_all。进阶设置里仅在「显示重命名按钮」开启时可见。
