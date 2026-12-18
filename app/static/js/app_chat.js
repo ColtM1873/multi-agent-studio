@@ -2123,12 +2123,18 @@ function chatNameWidthFraction() {
   return Number.isFinite(n) ? Math.min(0.6, Math.max(0.1, n)) : 0.25;
 }
 
-// 进阶设置「左上角会话名称固定占比」：开启时给会话名整块加固定宽度（默认 1/4），
+// 进阶设置「左上角会话名称固定占比」：开启时给单会话的会话名整块加固定宽度（默认 1/4），
 // 长名称自动换行；关闭时恢复「宽度跟随内容」。旧设置缺字段时按默认开启处理。
+// 分屏模式不使用这个占比，名称按内容自然宽/整行自适应。
 function applyChatNameWidthLayout() {
   const fixed = !(settingsCache && settingsCache.chat_fixed_name_width === false);
   const pct = (chatNameWidthFraction() * 100).toFixed(2) + "%";
   $$(".chat-head-session").forEach((el) => {
+    if (el.closest(".split-head")) {
+      el.classList.remove("fixed-name");
+      el.style.removeProperty("--chat-name-frac");
+      return;
+    }
     el.classList.toggle("fixed-name", fixed);
     if (fixed) el.style.setProperty("--chat-name-frac", pct);
     else el.style.removeProperty("--chat-name-frac");
@@ -2347,7 +2353,7 @@ async function renderChatView() {
   const pinBtn = $("#pinBtn");
   const chatHeadLeftEl = $(".chat-head-left", view);
   // 首帧就用缓存的设置画一次；之后由 browser-occupied 事件推送同步浏览器配色。
-  applyChatNameWidthLayout();
+  if (!splitMode) applyChatNameWidthLayout();
   syncChatBrowserIndicators();
   // 首帧先按当前语言量好状态栏固定宽度（空闲也保留），避免任务开始/结束时按钮跳一下。
   applyStatusIndicatorWidth($("#statusInd"));
@@ -2364,6 +2370,7 @@ async function renderChatView() {
   let refPinCtl = null;
   let repositionPins = () => {};
   let updateSplitEditBar = () => {};
+  let syncSplitHeadLayout = () => {};
 
   if (splitMode && chatBody) {
     // 分屏模式下所有浮层的几何单独存一份，不与非分屏模式互相影响。
@@ -2371,7 +2378,7 @@ async function renderChatView() {
     /* ── 分屏结构 ───────────────────────────────────────────────
        顶栏（logo / 返回 / 附着按钮）与合并按钮栏保持不动；这里只重排 chat-body：
          #chatSplit (grid)
-           row1: 主会话分裂按钮栏 | 分隔线 | 参考会话分裂按钮栏
+           row1: 主会话分裂按钮栏 | 分隔线 | 参考会话分裂按钮栏（能一行放下则左右排，否则上下排）
            row2: 主会话历史消息   | 分隔线 | 参考会话历史消息
        输入栏仍在 grid 外（只属于主会话）。 */
     splitEl = document.createElement("div");
@@ -2457,7 +2464,7 @@ async function renderChatView() {
         <span class="thread-title"><span class="thread-name">${esc(threadDisplayName(attachEntry.agentId, attachEntry.threadId))}</span> <span class="thread-agent"><span class="muted">（${esc(refAgentLabel)}）</span>${chatBrowserIndHTML(attachEntry.agentId, attachEntry.threadId)}</span></span>
       </div>
       <div class="split-head-right">
-        <span class="status-indicator" id="refStatusInd"></span>
+        <span class="status-indicator" id="refStatusInd" style="display:none;"></span>
         <select id="refSubgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${refHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
         ${!sameStoreNs ? `<button class="btn small" id="refMemoryStoreBtn" data-head-btn="memory-store" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>` : ""}
         <button class="btn small" id="refChainExportBtn" data-head-btn="chain-export" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
@@ -2467,21 +2474,73 @@ async function renderChatView() {
     refHead.addEventListener("pointerdown", () => { chatHoverSide = "ref"; }, true);
     splitEl.appendChild(refHead);
     // 参考列自己的浏览器颜色标识（与主列同源、各自按 (agent_id, thread_id) 取色）。
-    applyChatNameWidthLayout();
     syncChatBrowserIndicators();
     // 参考列状态栏共用同一套固定宽度逻辑（按分屏字号 12px 量测）。
     applyStatusIndicatorWidth($("#refStatusInd"));
     refSubgraphSel = $("#refSubgraphSel");
 
-    // 极窄列（2:8）下按钮组会横向溢出到会话名上：按实际列宽切换「上下两行」布局。
-    const syncHeadNarrow = () => {
-      if (!splitEl || !splitEl.isConnected) return;
-      [mainHead, refHead].forEach((h) => {
-        if (h) h.classList.toggle("narrow", h.clientWidth < 480);
+    // 「一行模式」能放下时保持名称与按钮左右排；任一列放不下，两列一起改成上下排。
+    const splitHeadFitsOneRow = (head) => {
+      const right = head && head.querySelector(":scope > .split-head-right");
+      if (!right) return true;
+      const rightRect = right.getBoundingClientRect();
+      const items = Array.from(right.children).filter((el) => {
+        const cs = getComputedStyle(el);
+        return cs.display !== "none" && cs.visibility !== "hidden" && el.getClientRects().length > 0;
       });
+      let minCenter = Infinity, maxCenter = -Infinity;
+      for (const el of items) {
+        const r = el.getBoundingClientRect();
+        const center = r.top + r.height / 2;
+        minCenter = Math.min(minCenter, center);
+        maxCenter = Math.max(maxCenter, center);
+        // 连单个控件都比右侧区域宽时也算放不下。
+        if (r.left < rightRect.left - 1 || r.right > rightRect.right + 1) return false;
+      }
+      if (items.length && maxCenter - minCenter > 4) return false;
+      if (right.scrollWidth > right.clientWidth + 1) return false;
+      return head.scrollWidth <= head.clientWidth + 1;
     };
-    syncHeadNarrow();
-    window.addEventListener("resize", syncHeadNarrow);
+    const splitHeadNameFitsOneLine = (head) => {
+      const title = head && head.querySelector(".chat-head-session .thread-title");
+      if (!title) return true;
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      const rects = Array.from(range.getClientRects())
+        .filter((r) => r.width > 0.5 && r.height > 0.5)
+        .sort((a, b) => a.top - b.top);
+      let lines = 0;
+      let bottom = -Infinity;
+      for (const r of rects) {
+        if (r.top >= bottom - 1) {
+          lines += 1;
+          bottom = r.bottom;
+        } else {
+          bottom = Math.max(bottom, r.bottom);
+        }
+      }
+      return lines <= 1;
+    };
+    let splitHeadsStacked = false;
+    syncSplitHeadLayout = () => {
+      if (!splitEl || !splitEl.isConnected) return;
+      // 先剥掉 .stacked 在“一行模式”下量；参考列空闲时状态栏已被隐藏，不占位置、不参与判定。
+      mainHead.classList.remove("stacked");
+      refHead.classList.remove("stacked");
+      const stack = !(
+        splitHeadNameFitsOneLine(mainHead) && splitHeadFitsOneRow(mainHead) &&
+        splitHeadNameFitsOneLine(refHead) && splitHeadFitsOneRow(refHead)
+      );
+      mainHead.classList.toggle("stacked", stack);
+      refHead.classList.toggle("stacked", stack);
+      if (stack !== splitHeadsStacked) {
+        splitHeadsStacked = stack;
+        try { repositionPins(); } catch (e) { /* pins 尚未绑定 */ }
+        try { repositionFloatingPanels(); } catch (e) { /* ignore */ }
+      }
+    };
+    syncSplitHeadLayout();
+    window.addEventListener("resize", syncSplitHeadLayout);
 
     // 参考列图钉（位置/跟随状态独立落盘）
     const refPin = document.createElement("button");
@@ -2521,6 +2580,7 @@ async function renderChatView() {
     const applyRatio = (v) => {
       ratio = clampRatio(v);
       splitEl.style.gridTemplateColumns = `${ratio}fr 8px ${(1 - ratio)}fr`;
+      syncSplitHeadLayout();
       repositionPins();
     };
     const clampEditPopupsToPanes = () => {
@@ -2548,7 +2608,6 @@ async function renderChatView() {
         const usable = Math.max(1, rect.width - gutter);
         const local = Math.min(Math.max(0, e2.clientX - rect.left), usable);
         applyRatio(local / usable);
-        syncHeadNarrow();
         repositionFloatingPanels();
         clampEditPopupsToPanes();
       };
@@ -2612,7 +2671,7 @@ async function renderChatView() {
   let settings = null;
   try { settings = await getSettings(); } catch (e) {}
   // 设置异步就绪后再同步一次：避免首帧时还不知道「圆点开关 / 名称固定占比」。
-  applyChatNameWidthLayout();
+  if (!splitMode) applyChatNameWidthLayout();
   syncChatBrowserIndicators();
   // 分屏参考列的按钮是上面才创建的，这里再统一挂一次顶部按钮栏配色。
   applyHeadBtnColors();
@@ -2684,6 +2743,8 @@ async function renderChatView() {
       });
     }
   }
+  // 设置异步就绪后链条导出等按钮的显隐可能变化，重新判断两列是一行还是上下排。
+  if (splitMode) syncSplitHeadLayout();
 
   // 需求4：进入/切换会话即后台预热该 agent 的运行时（加载 embedding、建图），
   // 避免用户真正发送消息时才开始加载而白白等待。失败静默（发送时仍会走既有加载提示）。
@@ -3433,6 +3494,7 @@ async function renderChatView() {
     // 配置读取失败时兜底：确实有子图数据就把下拉显示出来
     if (!mainHasSubs && subs.length && sel) sel.style.display = "";
   } catch (e) { /* 无子图 */ }
+  if (splitMode) syncSplitHeadLayout();
 
   const input = $("#msgInput"), sendBtn = $("#sendBtn"), stopBtn = $("#stopBtn");
 
@@ -3558,7 +3620,13 @@ async function renderChatView() {
 
     const setRefStatus = (mode, actor) => {
       refStatusMode = mode || "idle";
-      setStatusIndicatorEl($("#refStatusInd"), mode, actor);
+      const ind = $("#refStatusInd");
+      const active = !!mode && mode !== "idle";
+      const wasShown = !!ind && ind.style.display !== "none";
+      if (ind) ind.style.display = active ? "" : "none";
+      setStatusIndicatorEl(ind, mode, actor);
+      // 分屏参考列只在非空闲状态显示状态栏；显隐变化会让一行/上下排的判定也变化。
+      if (wasShown !== active) syncSplitHeadLayout();
     };
 
     // 参考列的历史/子会话/常驻流都放在后台异步加载：即使参考会话的数据库很慢，
@@ -3615,6 +3683,7 @@ async function renderChatView() {
 
       // 参考列历史/子会话都就绪后，编辑模式才把参考列纳入（避免初始渲染与编辑态互相覆盖）。
       if (!initAlive()) return;
+      syncSplitHeadLayout();
       refColumnReady = true;
 
       // 把参考列的持久流挂到本列 DOM。运行事件/回放/重连全部沿用 SessionStream，
