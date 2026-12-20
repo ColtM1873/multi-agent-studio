@@ -275,16 +275,19 @@ def check_compat() -> None:
 
 
 def _usage_payload(
-    main_states: list[tuple[list, dict | None]],
+    main_states: list[tuple[list | None, dict | None]],
     subgraphs: tuple[str, ...] = (),
 ) -> dict:
     """用真实 serde 造出最小 payload，只供 used_sub_agents 的离线测试使用。"""
     from app.services import thread_transfer
 
-    def make_namespace(states: list[tuple[list, dict | None]]) -> dict:
+    def make_namespace(states: list[tuple[list | None, dict | None]]) -> dict:
         entries = []
         for index, (messages, extra) in enumerate(states, start=1):
-            cp = _checkpoint(messages, extra)
+            cp = _checkpoint(messages or [], extra)
+            if messages is None:  # 模拟真实初始 checkpoint：还没有 messages 通道
+                cp["channel_values"].pop("messages", None)
+                cp["channel_versions"].pop("messages", None)
             cp["id"] = f"00000000-0000-6000-8000-{index:012d}"
             ctype, cdata = thread_transfer.serde.dumps_typed(cp)
             entries.append(
@@ -316,6 +319,19 @@ def check_usage_detection() -> None:
     assert used == {"worker"}, f"主图工具调用应识别为已用：{used}"
     assert thread_transfer.used_sub_agents(payload, ["docs"]) == set(), (
         "未调用的子 agent 应可确认未用过"
+    )
+
+    # 真实导出的第一份 checkpoint 可能只有 __start__、尚无 messages 通道；
+    # 它是正常初始态，不能因此让整段判断变成「无法确定」并退回严格规则。
+    initial = _usage_payload([(None, {"__start__": {"messages": []}})])
+    assert thread_transfer.used_sub_agents(initial, ["worker", "docs"]) == set(), (
+        "只有无 messages 的初始 checkpoint 时应可确认未用过"
+    )
+    initial_then_call = _usage_payload(
+        [(None, {"__start__": {"messages": []}}), ([called], None)]
+    )
+    assert thread_transfer.used_sub_agents(initial_then_call, ["worker"]) == {"worker"}, (
+        "初始空态之后的调用仍须识别"
     )
 
     # 较新的 checkpoint 已经没有调用（像总结后的最新态），旧 checkpoint 的调用仍须算数。

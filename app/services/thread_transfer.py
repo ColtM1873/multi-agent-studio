@@ -182,6 +182,7 @@ def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
     - 主图消息里指向该子 agent 的工具调用、工具结果、相关父子图指令状态，以及
       已存在的同名子图数据，都算「用过」。
     - 缺主图、checkpoint 无法反序列化或消息形状异常时不能证明「未用过」→ ``None``。
+    - 初始 checkpoint 可能还没有 messages 通道（例如只有 ``__start__``），按空消息处理。
     """
     wanted = {str(name) for name in (names or []) if str(name)}
     if not wanted:
@@ -221,9 +222,12 @@ def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
         if not isinstance(checkpoint, dict):
             return None
         values = checkpoint.get("channel_values")
-        if not isinstance(values, dict) or not isinstance(values.get("messages"), list):
+        if not isinstance(values, dict):
             return None
-        for message in values["messages"]:
+        messages = values.get("messages")
+        if messages is not None and not isinstance(messages, list):
+            return None
+        for message in messages or []:
             tool_calls = _field(message, "tool_calls")
             if isinstance(tool_calls, list):
                 for call in tool_calls:
