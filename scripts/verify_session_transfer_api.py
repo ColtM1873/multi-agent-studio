@@ -571,6 +571,96 @@ def check(client: TestClient, tmp: Path, fake_store, fake_chat, st, session_tran
     assert got == {"T1": "原会话", "新显示": "T1"}, got
     print(" 15. 新 thread_id 撞旧显示名仍保留键值交叉：OK")
 
+    # 16) 本机缺的只是未用过的子 agent：计划不再置灰，可以真正并入已有配置。
+    optional_file = tmp / "optional_subagent.zip"
+    optional_file.write_bytes(
+        session_archive.build_archive(
+            agent_config=make_config("按需源", ["worker", "docs"]).model_dump(),
+            manifest={},
+            sessions=[
+                {
+                    "thread_id": "只用了worker",
+                    "name": "只用了worker",
+                    "message_count": 0,
+                    "last_updated": "",
+                    "payload": make_payload("只用了worker", ["", "worker"]),
+                    "conversation": "",
+                }
+            ],
+        )
+    )
+    optional_target = make_config("按需目标", ["worker"])
+    fake_store.save(optional_target)
+    fake_chat.threads[optional_target.agent_id] = {}
+    r = client.post(
+        "/api/session-import/plan",
+        json={"path": str(optional_file), "password": ""},
+    )
+    assert r.status_code == 200, r.text
+    row = next(
+        c for c in r.json()["local_configs"] if c["agent_id"] == optional_target.agent_id
+    )
+    assert row["compatible"] is True, row
+    r = client.post(
+        "/api/session-import/apply",
+        json={
+            "path": str(optional_file),
+            "password": "",
+            "mode": "existing",
+            "target_agent_id": optional_target.agent_id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["imported"] == 1, r.json()
+    assert [s.name for s in fake_store.load(optional_target.agent_id).sub_agents] == ["worker"]
+    assert "只用了worker" in fake_chat.threads[optional_target.agent_id]
+    print(" 16. 缺少未用过的子 agent：候选项可选且能导入，目标配置不变：OK")
+
+    # 17) 多会话取并集：另一条会话用过 docs，本机缺 docs 时这个包仍不可并入。
+    union_file = tmp / "union_subagent.zip"
+    union_file.write_bytes(
+        session_archive.build_archive(
+            agent_config=make_config("并集源", ["worker", "docs"]).model_dump(),
+            manifest={},
+            sessions=[
+                {
+                    "thread_id": "会话甲",
+                    "name": "会话甲",
+                    "last_updated": "",
+                    "payload": make_payload("会话甲", ["", "worker"]),
+                    "conversation": "",
+                },
+                {
+                    "thread_id": "会话乙",
+                    "name": "会话乙",
+                    "last_updated": "",
+                    "payload": make_payload("会话乙", ["", "docs"]),
+                    "conversation": "",
+                },
+            ],
+        )
+    )
+    r = client.post(
+        "/api/session-import/plan",
+        json={"path": str(union_file), "password": ""},
+    )
+    assert r.status_code == 200, r.text
+    row = next(
+        c for c in r.json()["local_configs"] if c["agent_id"] == optional_target.agent_id
+    )
+    assert row["compatible"] is False and "docs" in row["reason"], row
+    r = client.post(
+        "/api/session-import/apply",
+        json={
+            "path": str(union_file),
+            "password": "",
+            "mode": "existing",
+            "target_agent_id": optional_target.agent_id,
+        },
+    )
+    assert r.status_code == 400 and "docs" in r.json()["detail"], r.text
+    print(" 17. 多个待接收会话中任一用过就必须有：仍置灰并拒绝：OK")
+
 
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="masession_api_"))
@@ -581,7 +671,7 @@ def main() -> None:
             check(client, tmp, fake_store, fake_chat, st, session_transfer)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("OK：会话导出/导入 API 层 15 项全部通过")
+    print("OK：会话导出/导入 API 层 17 项全部通过")
 
 
 if __name__ == "__main__":

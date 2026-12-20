@@ -37,6 +37,7 @@ import os
 import re
 import struct
 import zipfile
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -175,28 +176,40 @@ def agent_identity(config: dict) -> dict:
     }
 
 
-def sub_agent_compat(exported: list[dict], local: list[dict]) -> tuple[bool, str]:
+def sub_agent_compat(
+    exported: list[dict],
+    local: list[dict],
+    required_names: Iterable[str] | None = None,
+) -> tuple[bool, str]:
     """判断「导出的会话」能否迁入某个本机配置。
 
     规则（宁严勿松——迁错配置会让会话看起来「历史全空」）：
 
-    1. 导出侧用到的子 agent，本机配置里必须**同名存在**；
+    1. 会话实际用到的子 agent，本机配置里必须**同名存在**；
     2. 同名子 agent 的**状态通道键**（`state_messages_key` 等）必须一致；本机配置里
        这些键为空（没绑定过历史）时视为可兼容，导入后按导出的键锁定。
 
     本机有更多子 agent 不影响：多出来的子 agent 在自己会话里从空历史开始。
+    ``required_names`` 只包含待接收会话实际用到的名字；没有调用过且没有数据的
+    子 agent 可以不在本机配置里。省略该参数时仍按旧口径要求全部同名存在。
     """
     local_map = {str(s.get("name") or ""): s for s in (local or []) if isinstance(s, dict)}
+    required = None if required_names is None else {str(n) for n in required_names}
+    active = [
+        item
+        for item in (exported or [])
+        if required is None or str(item.get("name") or "") in required
+    ]
     missing = [
         str(s.get("name") or "")
-        for s in (exported or [])
+        for s in active
         if str(s.get("name") or "") not in local_map
     ]
     if missing:
         return False, (
-            "导出会话用到了本机配置里没有的子 agent："
+            "待接收会话用到的子 agent，本机配置里没有："
             + "、".join(missing)
-            + "（本机已有配置的子 agent 集合可以多、不能少）"
+            + "（这些用到的子 agent 必须在接收配置里）"
         )
 
     key_fields = (
@@ -204,7 +217,7 @@ def sub_agent_compat(exported: list[dict], local: list[dict]) -> tuple[bool, str
         "history_token_measure_key",
         "extracted_summary_ai_msg_key",
     )
-    for item in exported or []:
+    for item in active:
         name = str(item.get("name") or "")
         target = local_map.get(name) or {}
         for field in key_fields:

@@ -138,6 +138,27 @@ def _local_identity(cfg: MultiAgentConfig) -> dict:
     return session_archive.agent_identity(cfg.model_dump())
 
 
+def _required_sub_agents(exported: dict, sessions: list[dict]) -> set[str]:
+    """本次待接收会话实际用到的子 agent（跨会话取并集）。
+
+    只有能从现有 checkpoint 可靠判断「未用过」的名字才允许从接收配置里省略；
+    任一待接收会话无法判断时，全部子 agent 继续按旧规则要求本机具备。
+    """
+    names = [str(item.get("name") or "") for item in exported.get("sub_agents") or []]
+    names = [name for name in names if name]
+    if not names:
+        return set()
+    if not sessions:
+        return set(names)
+    required: set[str] = set()
+    for session in sessions:
+        used = thread_transfer.used_sub_agents(session.get("payload"), names)
+        if used is None:
+            return set(names)
+        required.update(used)
+    return required
+
+
 # ── 导出 ───────────────────────────────────────────────────────────
 
 
@@ -435,13 +456,16 @@ async def import_plan(body: PlanBody):
     agent_config = archive["agent_config"]
     sessions = archive["sessions"]
     exported = session_archive.agent_identity(agent_config)
+    required_names = _required_sub_agents(exported, sessions)
 
     local_rows: list[dict] = []
     same_name: dict | None = None
     for cfg in config_store.list():
         identity = _local_identity(cfg)
         compatible, reason = session_archive.sub_agent_compat(
-            exported["sub_agents"], identity["sub_agents"]
+            exported["sub_agents"],
+            identity["sub_agents"],
+            required_names=required_names,
         )
         row = {
             "agent_id": cfg.agent_id,
@@ -592,6 +616,7 @@ async def import_apply(body: ApplyBody):
         raise HTTPException(status_code=400, detail="该会话文件里没有任何会话")
 
     exported = session_archive.agent_identity(exported_config)
+    required_names = _required_sub_agents(exported, sessions)
     warnings: list[str] = []
     created_config = False
 
@@ -605,7 +630,9 @@ async def import_apply(body: ApplyBody):
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="所选的本机配置不存在")
         compatible, reason = session_archive.sub_agent_compat(
-            exported["sub_agents"], _local_identity(target)["sub_agents"]
+            exported["sub_agents"],
+            _local_identity(target)["sub_agents"],
+            required_names=required_names,
         )
         if not compatible:
             raise HTTPException(
@@ -635,7 +662,9 @@ async def import_apply(body: ApplyBody):
                 break
         if existing is not None:
             compatible, reason = session_archive.sub_agent_compat(
-                exported["sub_agents"], _local_identity(existing)["sub_agents"]
+                exported["sub_agents"],
+                _local_identity(existing)["sub_agents"],
+                required_names=required_names,
             )
             if compatible:
                 raise HTTPException(

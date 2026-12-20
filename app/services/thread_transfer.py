@@ -53,6 +53,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -162,6 +163,84 @@ def _latest_entry(item: Any) -> dict | None:
     if not entries:
         return None
     return max(entries, key=lambda e: str(e.get("checkpoint_id") or ""))
+
+
+def _field(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
+    """从现有导出数据判断一个会话用过哪些子 agent（只读，不要求导出端改格式）。
+
+    返回「调用过或已有子图数据」的子 agent 名字；``None`` 表示无法可靠判断，
+    调用方应维持严格规则。判定依据全部来自会话现有 checkpoint，不依赖
+    conversation.md、配置里的子 agent 清单或额外持久化记录。
+
+    - 扫描主图**全部** checkpoint：历史可能被总结裁剪，只看最新一份会漏掉旧调用。
+    - 主图消息里指向该子 agent 的工具调用、工具结果、相关父子图指令状态，以及
+      已存在的同名子图数据，都算「用过」。
+    - 缺主图、checkpoint 无法反序列化或消息形状异常时不能证明「未用过」→ ``None``。
+    """
+    wanted = {str(name) for name in (names or []) if str(name)}
+    if not wanted:
+        return set()
+    if not isinstance(payload, dict):
+        return None
+    namespaces = payload.get("namespaces")
+    if not isinstance(namespaces, dict):
+        return None
+
+    used: set[str] = set()
+    # 只要还保存着该子 agent 的子图 checkpoint，即使没有找到主图工具调用，也不能
+    # 在接收配置里省掉它，否则这份已有历史会没有对应节点/状态通道可读。
+    for ns, item in namespaces.items():
+        ns_name = str(ns)
+        if ns_name in wanted and _entries_of(item):
+            used.add(ns_name)
+
+    entries = _entries_of(namespaces.get(""))
+    if not entries:
+        return None
+    state_dict_channels = (
+        "instructions_for_subagents",
+        "instructions_ids",
+        "subagents_reports_submit",
+    )
+    for entry in entries:
+        try:
+            checkpoint = serde.loads_typed(
+                (
+                    str(entry.get("checkpoint_type") or ""),
+                    _b64d(entry.get("checkpoint")),
+                )
+            )
+        except Exception:  # noqa: BLE001 — 读不明白就不能当作「没调用过」
+            return None
+        if not isinstance(checkpoint, dict):
+            return None
+        values = checkpoint.get("channel_values")
+        if not isinstance(values, dict) or not isinstance(values.get("messages"), list):
+            return None
+        for message in values["messages"]:
+            tool_calls = _field(message, "tool_calls")
+            if isinstance(tool_calls, list):
+                for call in tool_calls:
+                    name = _field(call, "name")
+                    if isinstance(name, str) and name in wanted:
+                        used.add(name)
+            if _field(message, "type") == "tool":
+                name = _field(message, "name")
+                if isinstance(name, str) and name in wanted:
+                    used.add(name)
+        for channel in state_dict_channels:
+            mapping = values.get(channel)
+            if isinstance(mapping, dict):
+                for name in mapping:
+                    if isinstance(name, str) and name in wanted:
+                        used.add(name)
+    return used
 
 
 async def write_thread(saver: Any, thread_id: str, payload: dict) -> list[str]:

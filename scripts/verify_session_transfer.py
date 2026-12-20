@@ -6,7 +6,8 @@
    （含短密码自动补前缀、错误密码、篡改头部）；
 2. **传输层**：`thread_transfer` 在真实 `AsyncSqliteSaver`（临时文件）上
    读 → 导出 → 写入另一个 thread → 再读，逐字段比对消息对象是否完整；
-3. **兼容层**：`sub_agent_compat` 的「子 agent 缺失 / 状态键不一致 / 本机更多子 agent」。
+3. **兼容层**：`sub_agent_compat` 的「子 agent 缺失 / 状态键不一致 / 本机更多子 agent」，
+   以及仅从现有 checkpoint 判断哪些子 agent 确实用过。
 
 用法（项目根目录）：
 
@@ -258,6 +259,101 @@ def check_compat() -> None:
     ok, _ = session_archive.sub_agent_compat([], [])
     assert ok, "没有子 agent 时应总是兼容"
 
+    # 只要求会话实际用到的子 agent：未用过的 docs 可以缺失，也无需校验它的旧键。
+    ok, reason = session_archive.sub_agent_compat(
+        exported, local_ok[:1], required_names={"worker"}
+    )
+    assert ok, f"未用过的子 agent 应允许本机缺失：{reason}"
+    ok, reason = session_archive.sub_agent_compat(
+        exported, bad_keys, required_names={"worker"}
+    )
+    assert ok, f"未用过的子 agent 不应以旧状态键阻挡导入：{reason}"
+    ok, reason = session_archive.sub_agent_compat(
+        exported, local_ok[:1], required_names={"worker", "docs"}
+    )
+    assert not ok and "docs" in reason, f"用过的子 agent 缺失仍须拒绝：{reason}"
+
+
+def _usage_payload(
+    main_states: list[tuple[list, dict | None]],
+    subgraphs: tuple[str, ...] = (),
+) -> dict:
+    """用真实 serde 造出最小 payload，只供 used_sub_agents 的离线测试使用。"""
+    from app.services import thread_transfer
+
+    def make_namespace(states: list[tuple[list, dict | None]]) -> dict:
+        entries = []
+        for index, (messages, extra) in enumerate(states, start=1):
+            cp = _checkpoint(messages, extra)
+            cp["id"] = f"00000000-0000-6000-8000-{index:012d}"
+            ctype, cdata = thread_transfer.serde.dumps_typed(cp)
+            entries.append(
+                {
+                    "checkpoint_id": cp["id"],
+                    "checkpoint_type": ctype,
+                    "checkpoint": thread_transfer._b64e(cdata),
+                    "metadata": {"source": "loop", "step": index},
+                    "pending_writes": [],
+                }
+            )
+        return {"checkpoints": entries}
+
+    namespaces = {"": make_namespace(main_states)}
+    for name in subgraphs:
+        namespaces[name] = make_namespace([([HumanMessage(content="子图状态")], None)])
+    return {"thread_id": "usage", "format_version": 2, "namespaces": namespaces}
+
+
+def check_usage_detection() -> None:
+    from app.services import thread_transfer
+
+    called = AIMessage(
+        content="",
+        tool_calls=[{"name": "worker", "args": {"instruction": "做点事"}, "id": "call_1"}],
+    )
+    payload = _usage_payload([([HumanMessage(content="开始"), called], None)])
+    used = thread_transfer.used_sub_agents(payload, ["worker", "docs"])
+    assert used == {"worker"}, f"主图工具调用应识别为已用：{used}"
+    assert thread_transfer.used_sub_agents(payload, ["docs"]) == set(), (
+        "未调用的子 agent 应可确认未用过"
+    )
+
+    # 较新的 checkpoint 已经没有调用（像总结后的最新态），旧 checkpoint 的调用仍须算数。
+    trimmed = _usage_payload(
+        [
+            ([HumanMessage(content="开始"), called], None),
+            ([HumanMessage(content="总结后的历史")], None),
+        ]
+    )
+    assert thread_transfer.used_sub_agents(trimmed, ["worker"]) == {"worker"}
+
+    # 即使主图里对应 AI 消息被删，工具结果/父子图指令状态或已有子图数据也一律按严处理。
+    result_only = _usage_payload(
+        [([ToolMessage(content="结果", tool_call_id="call_1", name="worker")], None)]
+    )
+    assert thread_transfer.used_sub_agents(result_only, ["worker"]) == {"worker"}
+    state_only = _usage_payload(
+        [
+            (
+                [HumanMessage(content="开始")],
+                {"instructions_for_subagents": {"docs": {"args": {}}}},
+            )
+        ]
+    )
+    assert thread_transfer.used_sub_agents(state_only, ["docs"]) == {"docs"}
+    child_only = _usage_payload(
+        [([HumanMessage(content="开始")], None)], subgraphs=("worker",)
+    )
+    assert thread_transfer.used_sub_agents(child_only, ["worker"]) == {"worker"}
+
+    # 没有主图或主图读不出来，不能当作「未调用过」而放宽。
+    assert thread_transfer.used_sub_agents({"namespaces": {}}, ["worker"]) is None
+    bad = _usage_payload([([HumanMessage(content="开始")], None)])
+    entry = bad["namespaces"][""]["checkpoints"][0]
+    entry["checkpoint_type"] = "bad-type"
+    entry["checkpoint"] = ""
+    assert thread_transfer.used_sub_agents(bad, ["worker"]) is None
+
 
 def check_password_prefix() -> None:
     prefix = session_archive.PASSWORD_PREFIX
@@ -269,11 +365,12 @@ def check_password_prefix() -> None:
 def main() -> None:
     check_password_prefix()
     check_compat()
+    check_usage_detection()
     with tempfile.TemporaryDirectory(prefix="masession_") as raw_tmp:
         tmp = Path(raw_tmp)
         payload = asyncio.run(check_transfer(tmp))
         check_archive(payload, tmp)
-    print("OK：会话导出/导入的格式层、传输层、兼容层全部通过")
+    print("OK：会话导出/导入的格式层、传输层、兼容层与调用判断全部通过")
     print(json.dumps({"ok": True}, ensure_ascii=False))
 
 
