@@ -12,6 +12,11 @@ from pydantic import BaseModel, Field
 
 from app.config.edits import EditRuleViolation, apply_edits
 from app.config.models import MultiAgentConfig
+from app.config.subagent_names import (
+    SubagentNameError,
+    canonicalize_and_validate_subagent_names,
+    canonicalize_subagent_names,
+)
 from app.config.db_names import (
     DatabaseError as DbNameError,
     normalize_name,
@@ -196,10 +201,10 @@ async def create_agent(cfg: MultiAgentConfig):
     cfg.agent_id = name
     cfg.postgres.checkpoint_database = name
 
-    # 子 agent 名称不能为空（空 name 会让工具名回退为函数名，导致图构建报错）
-    for sub in cfg.sub_agents:
-        if not sub.name or not sub.name.strip():
-            raise HTTPException(status_code=400, detail="子 agent 名称不能为空")
+    try:
+        canonicalize_and_validate_subagent_names(cfg)
+    except SubagentNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     _ensure_single_browser_takeover(cfg)
     _ensure_name_is_free(name)
@@ -266,6 +271,8 @@ async def update_agent(agent_id: str, cfg: MultiAgentConfig):
     else:
         cfg.postgres.store_namespace = existing.postgres.store_namespace
 
+    # 合规名称不保存调用名；名称与调用名的比较都在同一规范化口径下进行。
+    canonicalize_subagent_names(cfg)
     try:
         merged = apply_edits(existing, cfg)
     except EditRuleViolation as e:
@@ -274,10 +281,10 @@ async def update_agent(agent_id: str, cfg: MultiAgentConfig):
     # store 库固定使用全局值
     merged.postgres.store_database = _current_store_database()
 
-    # 子 agent 名称不能为空
-    for sub in merged.sub_agents:
-        if not sub.name or not sub.name.strip():
-            raise HTTPException(status_code=400, detail="子 agent 名称不能为空")
+    try:
+        canonicalize_and_validate_subagent_names(merged)
+    except SubagentNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     _ensure_single_browser_takeover(merged)
 
@@ -351,6 +358,10 @@ def get_default():
 
 @router.put("/default")
 def set_default(cfg: MultiAgentConfig):
+    try:
+        canonicalize_and_validate_subagent_names(cfg)
+    except SubagentNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     config_store.save_default(cfg)
     return {"ok": True}
 

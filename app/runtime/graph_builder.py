@@ -23,6 +23,10 @@ from app.config.models import (
     MultiAgentConfig,
     SubAgentConfig,
 )
+from app.config.subagent_names import (
+    canonicalize_and_validate_subagent_names,
+    subagent_tool_name,
+)
 from app.runtime.file_tools import build_file_tools
 from app.runtime.deepseek_reasoning_fix import apply_deepseek_reasoning_fix, is_deepseek_config
 from app.runtime.openai_compat_reasoning import apply_openai_compat_reasoning_capture
@@ -663,6 +667,8 @@ async def build_world(
     mcp_tools_mode: 见 ``build_sub_agent``。``"skip"`` 时完全不连接 MCP、也不注入
     浏览器工具，只建「主图 + 子图」骨架——纯本地历史编辑 / 删除全部历史走这条路径。
     """
+    # 工具定义、路由、主工具保留字都依赖同一组名称约束；运行时再兜底校验一次。
+    canonicalize_and_validate_subagent_names(config)
     store_namespace = config.postgres.store_namespace
 
     # 只认 "skip" / "strict" 两种取值：拼错或未来新增的取值一律按 strict 处理
@@ -748,8 +754,10 @@ async def build_world(
         else []
     )
 
-    sub_agent_tools = [make_sub_agent_tool(s.name, s.description) for s in sub_agent_specs_list]
-# tool_name is exactly subagent name, is exactly the sub_graph node name
+    # 模型工具名取显式调用名；合规显示名称直接使用，不生成第二份 call_name。
+    sub_agent_tools = [
+        make_sub_agent_tool(subagent_tool_name(s), s.description) for s in sub_agent_specs_list
+    ]
 
 
     sub_agent_sub_graphs = []
@@ -789,6 +797,14 @@ async def build_world(
 
     sub_agent_dict = {
         sub_agent_specs_list[i].name: sub_agent_sub_graphs[i] for i in range(num_of_sub_agents)
+    }
+    # 模型只看见 tool_name；图节点、state 通道、checkpoint namespace 仍用 name。
+    # 两个方向的映射只在主图边界做转换，不能把调用名写进内部标识。
+    sub_agent_by_tool_name = {
+        subagent_tool_name(spec): spec.name for spec in sub_agent_specs_list
+    }
+    sub_agent_tool_by_name = {
+        spec.name: subagent_tool_name(spec) for spec in sub_agent_specs_list
     }
     main_model = _init_model(main_spec.llm_provider_name, main_spec.api_key, main_spec.model)
 
@@ -1267,8 +1283,8 @@ async def build_world(
         instructions_for_subagents = {}
         instructions_ids = {}
         for agent_call in state["messages"][-1].tool_calls:
-            agent_name = agent_call["name"]
-            if agent_name not in sub_agent_dict:
+            agent_name = sub_agent_by_tool_name.get(agent_call["name"])
+            if agent_name is None:
                 continue
             instructions_for_subagents[agent_name] = {}
             instructions_for_subagents[agent_name]["args"] = agent_call["args"]
@@ -1284,8 +1300,8 @@ async def build_world(
         node_list = []
         tool_node_bool = False
         for agent_call in state["messages"][-1].tool_calls:
-            agent_name = agent_call["name"]
-            if agent_name not in sub_agent_dict:
+            agent_name = sub_agent_by_tool_name.get(agent_call["name"])
+            if agent_name is None:
                 tool_node_bool = True
                 continue
             node_list.append(agent_name)
@@ -1315,7 +1331,8 @@ async def build_world(
                         tool_call_id=state["instructions_ids"][agent_name],
                         status="success",
                         content=report,
-                        name=agent_name,
+                        # 工具结果必须使用模型发起的调用名，而不是内部节点名。
+                        name=sub_agent_tool_by_name.get(agent_name, agent_name),
                     )
                 )
         initialized_reports_dict = {agent_name: None for agent_name in reports_dict}
@@ -1383,7 +1400,7 @@ async def build_world(
         result = []
         for tool_call in state["messages"][-1].tool_calls:
             tool_name = tool_call["name"]
-            if tool_name in sub_agent_dict:
+            if tool_name in sub_agent_by_tool_name:
                 continue
             if tool_name not in main_nonagent_tools_by_name:
                 result.append(

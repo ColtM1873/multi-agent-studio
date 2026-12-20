@@ -147,6 +147,7 @@ async def get_thread_history_markdown(
     tool_result_max_chars: int = 0,
     export_html: bool = False,
     labels: dict | None = None,
+    tool_labels: dict[str, str] | None = None,
     retractable: bool = True,
 ) -> str | None:
     async with AsyncPostgresSaver.from_conn_string(conn_string) as cp:
@@ -164,6 +165,7 @@ async def get_thread_history_markdown(
         tool_result_max_chars=tool_result_max_chars,
         export_html=export_html,
         labels=labels,
+        tool_labels=tool_labels,
         # 撤回图标只画在对话页的主会话历史里（子图历史 / 快照默认不画）。
         retractable=retractable,
     )
@@ -368,4 +370,3 @@ async def import_thread_checkpoints(
     async with AsyncPostgresSaver.from_conn_string(conn_string) as cp:
         await cp.setup()
         return await thread_transfer.write_thread(cp, thread_id, payload)
-

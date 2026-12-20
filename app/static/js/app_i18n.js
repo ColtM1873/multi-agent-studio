@@ -1049,6 +1049,20 @@ const I18N_EN = {
   "开启工具消息侧边线条": "Enable tool message side line",
   "开启助手消息侧边线条": "Enable assistant message side line",
   "线条颜色": "Line color",
+  "调用名": "Call name",
+  "例如 research_agent": "e.g. research_agent",
+  "保存后不可更改": "Cannot be changed after saving",
+  "子 Agent 的显示名称；名称不能直接作为模型工具名时，需要在右侧填写调用名。创建后不可更改。": "The sub-agent's display name. If the name cannot be used directly as a model tool name, fill in a call name on the right. This cannot be changed after creation.",
+  "主 Agent 调用它时使用的名字：以英文字母或下划线开头，可用英文字母、数字、下划线和短横线，最多 64 个字符": "The name used when the main agent calls it: start with a letter or underscore; use only letters, digits, underscores, and hyphens; at most 64 characters.",
+  "“名称”是给你看的，可以写中文；“调用名”是交给模型服务商的工具名，所以必须以英文字母或下划线开头，只能包含英文字母、数字、下划线和短横线，最多 64 个字符。例如名称“研究助手”可以填调用名 research_agent。它不能和其它子 Agent 的名称或调用名重名，也不能使用主 Agent 的保留工具名。这只影响主 Agent 怎么调用它，不改变子 Agent 的名称和已有历史。": "“Name” is what you see and may contain Chinese. “Call name” is the tool name sent to the model provider, so it must start with a letter or underscore and contain only letters, digits, underscores, and hyphens, up to 64 characters. For example, a sub-agent named “Research Assistant” can use research_agent. It must not duplicate another sub-agent's name or call name, or use one of the main agent's reserved tool names. This only affects how the main agent calls it; it does not change the sub-agent's name or existing history.",
+  "请填写子 Agent 名称": "Please enter a sub-agent name.",
+  "子 Agent 名称「{name}」是主 Agent 的保留工具名，请修改名称。": "The sub-agent name “{name}” is a reserved main-agent tool name. Please change the name.",
+  "请填写调用名": "Please enter a call name.",
+  "调用名不符合规范：必须以英文字母或下划线开头，只能包含英文字母、数字、下划线和短横线，最多 64 个字符。": "Invalid call name: start with a letter or underscore and use only letters, digits, underscores, and hyphens, up to 64 characters.",
+  "调用名「{name}」是主 Agent 的保留工具名，不能使用。": "The call name “{name}” is a reserved main-agent tool name and cannot be used.",
+  "第 {n} 个子 Agent 的{kind}「{value}」": "sub-agent {n}'s {kind} “{value}”",
+  "同一 multi-agent 内所有子 Agent 的名称和调用名共用互斥池，不能重名（英文字母不区分大小写）：{items}": "Within one multi-agent, all sub-agent names and call names share one mutually exclusive pool. They must be unique (ASCII letters are case-insensitive): {items}",
+  "请检查子 agent 的名称和调用名": "Please check the sub-agent names and call names.",
 };
 const t = (s) => (lang === "zh" || !I18N_EN[s]) ? s : I18N_EN[s];
 function setLang(l) {

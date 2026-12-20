@@ -174,6 +174,9 @@ class MainAgentConfig(BaseModel):
 
 class SubAgentConfig(BaseModel):
     name: str
+    # 只有 name 不能直接用作模型工具名时才填写；合规名称不生成、不保存调用名。
+    # 保存后与 name 一样锁定，模型工具定义与子图路由通过同一套校验保证唯一。
+    call_name: str | None = None
     description: str
     system_prompt: str
     api_key: str

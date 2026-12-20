@@ -22,12 +22,16 @@ def validate_edits(existing: MultiAgentConfig, incoming: MultiAgentConfig) -> No
     incoming_names = [s.name for s in incoming.sub_agents]
     if existing_names != incoming_names:
         raise EditRuleViolation("子 agent 不允许增删或改名")
+    existing_calls = [s.call_name for s in existing.sub_agents]
+    incoming_calls = [s.call_name for s in incoming.sub_agents]
+    if existing_calls != incoming_calls:
+        raise EditRuleViolation("子 agent 不允许修改调用名")
 
 
 def apply_edits(existing: MultiAgentConfig, incoming: MultiAgentConfig) -> MultiAgentConfig:
     """校验并返回可保存的新配置。
 
-    规则：agent_id / name / checkpoint_database / 子 agent 集合（名字）不可变；
+    规则：agent_id / name / checkpoint_database / 子 agent 集合（名字与调用名）不可变；
     其余（主/子 prompt、description、MCP、模型、API key、阈值、连接凭据等）均可变。
     store_database 现在统一由全局设置决定，保存时由 API 覆盖，不再由用户编辑。
     """

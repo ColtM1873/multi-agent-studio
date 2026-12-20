@@ -117,14 +117,19 @@ async def run_agent_stream(
     emit: Emit,
     on_interrupt: InterruptHandler | None = None,
     sub_agent_names: set[str] | None = None,
+    sub_agent_tool_labels: dict[str, str] | None = None,
     sub_agent_state_keys: dict[str, str] | None = None,
     control: RunControl | None = None,
     echo_user: bool = True,
 ) -> RunResult:
     """运行一次 agent 调用，把 token/子图/tool 事件流式 emit 出去。
 
-    sub_agent_names: 主图里作为「工具」暴露的子 agent 名字集合，用于把主 agent 正在
-    生成的 tool_call 区分为「给子 agent 发布任务」还是「编辑普通工具调取指令」。
+    sub_agent_names: 主图里实际提供给模型的子 agent 工具名集合（可能来自显式调用名），
+    用于把主 agent 正在生成的 tool_call 区分为「给子 agent 发布任务」还是
+    「编辑普通工具调取指令」。
+
+    sub_agent_tool_labels: 实际工具调用名 → 用户可见的子 agent 名称。只用于事件展示，
+    不改变内部 source / 节点名。
 
     sub_agent_state_keys: 子 agent 名 → 该子图 state 里消息列表的键（`state_messages_key`），
     用于从子图状态快照里抠出子 agent 自己的 tool_call / tool_result。
@@ -139,6 +144,7 @@ async def run_agent_stream(
     返回 `RunResult`（文本 + 是否 drained）。
     """
     sub_names = sub_agent_names or set()
+    sub_tool_labels = sub_agent_tool_labels or {}
     sub_state_keys = sub_agent_state_keys or {}
     while True:
         stream = await main_agent.astream_events(
@@ -153,7 +159,7 @@ async def run_agent_stream(
         results = await asyncio.gather(
             _consume_messages(stream, emit, sub_names, echo_user),
             _consume_subgraphs(stream, emit, sub_names, sub_state_keys),
-            _consume_values(stream.values, emit),
+            _consume_values(stream.values, emit, tool_labels=sub_tool_labels),
             return_exceptions=True,
         )
 
@@ -341,6 +347,7 @@ async def _consume_values(
     source: str = "main",
     messages_key: str = "messages",
     emit_phase: bool = True,
+    tool_labels: dict[str, str] | None = None,
 ):
     """从状态快照里抠 tool_call / tool 结果事件。
 
@@ -351,6 +358,7 @@ async def _consume_values(
     seen_tool_ids: set[str] = set()
     seen_tool_result_ids: set[str] = set()
     first_snapshot = True
+    labels = tool_labels or {}
     async for snapshot in values_iter:
         msgs = snapshot.get(messages_key, [])
         if first_snapshot:
@@ -397,17 +405,19 @@ async def _consume_values(
                         elif block.get("type") == "reasoning":
                             parts.append(f"[reasoning: {str(block.get('reasoning', ''))[:200]}...]")
                 content = "\n\n".join(parts)
-            bid065_trace.mark(f"emit tool_result name={getattr(last, 'name', 'unknown')}")  # BID065
-            await emit(
-                {
-                    "type": "tool_result",
-                    "source": source,
-                    "name": getattr(last, "name", "unknown"),
-                    # 不再在此截断：展示长度交由前端「工具调用结果显示设置」控制
-                    # （流式默认展示完整结果）。
-                    "content": str(content),
-                }
-            )
+            result_name = getattr(last, "name", "unknown")
+            bid065_trace.mark(f"emit tool_result name={result_name}")  # BID065
+            result_event = {
+                "type": "tool_result",
+                "source": source,
+                "name": result_name,
+                # 不再在此截断：展示长度交由前端「工具调用结果显示设置」控制
+                # （流式默认展示完整结果）。
+                "content": str(content),
+            }
+            if result_name in labels:
+                result_event["display_name"] = labels[result_name]
+            await emit(result_event)
             # 工具结果回流后，主 agent 即将再次 call_main_llm；显式回到「思考中」，
             # 消除「工具执行完毕」到「下一条 LLM 首个 token」之间的状态空档。
             if emit_phase:
@@ -417,12 +427,14 @@ async def _consume_values(
                 tid = tc.get("id", "")
                 if tid and tid not in seen_tool_ids:
                     seen_tool_ids.add(tid)
-                    bid065_trace.mark(f"emit tool_call name={tc.get('name', '?')}")  # BID065
-                    await emit(
-                        {
-                            "type": "tool_call",
-                            "source": source,
-                            "name": tc.get("name", "?"),
-                            "args": tc.get("args", {}),
-                        }
-                    )
+                    call_name = tc.get("name", "?")
+                    bid065_trace.mark(f"emit tool_call name={call_name}")  # BID065
+                    call_event = {
+                        "type": "tool_call",
+                        "source": source,
+                        "name": call_name,
+                        "args": tc.get("args", {}),
+                    }
+                    if call_name in labels:
+                        call_event["display_name"] = labels[call_name]
+                    await emit(call_event)

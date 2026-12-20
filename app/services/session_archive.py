@@ -164,6 +164,7 @@ def agent_identity(config: dict) -> dict:
         subs.append(
             {
                 "name": str(sub.get("name") or ""),
+                "call_name": str(sub.get("call_name") or ""),
                 "state_messages_key": sub.get("state_messages_key"),
                 "history_token_measure_key": sub.get("history_token_measure_key"),
                 "extracted_summary_ai_msg_key": sub.get("extracted_summary_ai_msg_key"),
@@ -220,6 +221,13 @@ def sub_agent_compat(
     for item in active:
         name = str(item.get("name") or "")
         target = local_map.get(name) or {}
+        want_call = str(item.get("call_name") or "")
+        have_call = str(target.get("call_name") or "")
+        if want_call != have_call:
+            return False, (
+                f"子 agent「{name}」的调用名与本机不一致（导出为 {want_call or '直接使用名称'}，"
+                f"本机为 {have_call or '直接使用名称'}）"
+            )
         for field in key_fields:
             want = str(item.get(field) or "")
             have = str(target.get(field) or "")

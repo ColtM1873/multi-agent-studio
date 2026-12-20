@@ -67,6 +67,7 @@ def render_checkpoint_to_markdown_string(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    tool_labels: dict[str, str] | None = None,
     retractable: bool = False,
 ) -> str:
     buf = io.StringIO()
@@ -85,6 +86,7 @@ def render_checkpoint_to_markdown_string(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        tool_labels=tool_labels,
         retractable=retractable,
     )
     return buf.getvalue()
@@ -106,6 +108,7 @@ def render_checkpoint_to_markdown(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    tool_labels: dict[str, str] | None = None,
     retractable: bool = False,
 ):
     w = md_file.write
@@ -160,6 +163,7 @@ def render_checkpoint_to_markdown(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        tool_labels=tool_labels,
         retractable=retractable,
     )
 
@@ -179,6 +183,7 @@ def render_messages(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    tool_labels: dict[str, str] | None = None,
     retractable: bool = False,
 ):
     """渲染一个消息列表（供单 checkpoint 与聚合子图历史复用）。
@@ -215,7 +220,10 @@ def render_messages(
             )
             human_index += 1
         elif msg_type == "AIMessage":
-            _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded, tool_call_expanded, export_html, msg_indice, labels)
+            _render_ai(
+                msg, w, show_reasoning, show_tool_calls, reasoning_expanded,
+                tool_call_expanded, export_html, msg_indice, labels, tool_labels,
+            )
         elif msg_type == "ToolMessage":
             _render_tool(
                 msg,
@@ -225,6 +233,7 @@ def render_messages(
                 full=tool_result_full,
                 max_lines=tool_result_max_lines,
                 max_chars=tool_result_max_chars,
+                tool_labels=tool_labels,
             )
         elif msg_type == "SystemMessage":
             w('<details class="system-msg-block" data-msg-indice="%d"><summary>📌 SystemMessage</summary>\n\n' % msg_indice)
@@ -265,6 +274,7 @@ def render_messages_to_markdown_string(
     tool_result_expanded: bool = False,
     export_html: bool = False,
     labels: dict | None = None,
+    tool_labels: dict[str, str] | None = None,
     retractable: bool = False,
 ) -> str:
     buf = io.StringIO()
@@ -282,6 +292,7 @@ def render_messages_to_markdown_string(
         tool_result_expanded=tool_result_expanded,
         export_html=export_html,
         labels=labels,
+        tool_labels=tool_labels,
         retractable=retractable,
     )
     return buf.getvalue()
@@ -358,8 +369,9 @@ def _extract_ai_text(content) -> str:
     return "\n\n".join(parts)
 
 
-def _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded=True, tool_call_expanded=False, export_html=False, msg_indice=0, labels=None):
+def _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded=True, tool_call_expanded=False, export_html=False, msg_indice=0, labels=None, tool_labels=None):
     labels = _normalize_labels(labels)
+    tool_labels = tool_labels or {}
     content = msg.content
     tool_calls = getattr(msg, "tool_calls", []) or []
     # 有些模型把 tool call 只编码在 content 的 tool_call block 里（.tool_calls 为空）。
@@ -437,8 +449,9 @@ def _render_ai(msg, w, show_reasoning, show_tool_calls, reasoning_expanded=True,
     if show_tool_calls and tool_calls:
         for tc in tool_calls:
             tc_name = tc.get("name", "?")
+            shown_name = tool_labels.get(tc_name, tc_name)
             open_attr = " open" if tool_call_expanded else ""
-            w(f"<details{open_attr}>\n<summary>🔧 `{tc_name}`</summary>\n\n")
+            w(f"<details{open_attr}>\n<summary>🔧 `{shown_name}`</summary>\n\n")
             w(f"```json\n{_format_args(tc.get('args', {}))}\n```\n")
             w("</details>\n\n")
     w("</div>\n\n")
@@ -502,8 +515,10 @@ def _render_tool(
     full: bool = True,
     max_lines: int = 0,
     max_chars: int = 0,
+    tool_labels: dict[str, str] | None = None,
 ):
     name = getattr(msg, "name", "") or "unknown_tool"
+    shown_name = (tool_labels or {}).get(name, name)
     content = msg.content
     if isinstance(content, list):
         text_parts = []
@@ -552,7 +567,7 @@ def _render_tool(
         summary_line += " — 已截断"
 
     w(f'<details class="tool-msg-block"{open_attr} data-msg-indice="{msg_indice}">\n')
-    w(f"<summary>✅ Tool 结果: `{name}` ({summary_line})</summary>\n\n")
+    w(f"<summary>✅ Tool 结果: `{shown_name}` ({summary_line})</summary>\n\n")
     w(f'<div class="tool-result-wrap"><div class="tool-result-body">{btn_html}')
     w(f'<div class="tool-result-text">{body_html}</div>')
     if truncated:

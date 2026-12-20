@@ -16,6 +16,7 @@ from contextlib import AsyncExitStack
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.config import storage_backend as storage
+from app.config.subagent_names import subagent_tool_display_names
 from app.config.settings import load_settings
 from app.runtime.graph_builder import build_world
 from app.services.chat import AgentRuntime, ChatManager, _load_history_settings
@@ -86,6 +87,8 @@ class LiteChatManager(ChatManager):
     ) -> str | None:
         if self._use_sqlite():
             settings = _load_history_settings(self.config_store._dir)
+            config = self.config_store.load(agent_id)
+            settings["tool_labels"] = subagent_tool_display_names(config)
             return await sqlite_store.get_thread_history_markdown(
                 agent_id, thread_id, retractable=retractable, **settings
             )

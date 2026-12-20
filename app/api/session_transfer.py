@@ -36,6 +36,11 @@ from app.config.db_names import (
     same_identity,
     validate_agent_name,
 )
+from app.config.subagent_names import (
+    SubagentNameError,
+    canonicalize_and_validate_subagent_names,
+    subagent_tool_display_names,
+)
 from app.config.settings import load_settings
 from app.deps import chat_manager, config_store, thread_name_store
 from app.services import session_archive, thread_names, thread_transfer, win_file_dialog
@@ -144,15 +149,23 @@ def _required_sub_agents(exported: dict, sessions: list[dict]) -> set[str]:
     只有能从现有 checkpoint 可靠判断「未用过」的名字才允许从接收配置里省略；
     任一待接收会话无法判断时，全部子 agent 继续按旧规则要求本机具备。
     """
-    names = [str(item.get("name") or "") for item in exported.get("sub_agents") or []]
+    sub_items = exported.get("sub_agents") or []
+    names = [str(item.get("name") or "") for item in sub_items]
     names = [name for name in names if name]
+    tool_name_to_agent = {
+        str(item.get("call_name")): str(item.get("name"))
+        for item in sub_items
+        if item.get("call_name") and item.get("name")
+    }
     if not names:
         return set()
     if not sessions:
         return set(names)
     required: set[str] = set()
     for session in sessions:
-        used = thread_transfer.used_sub_agents(session.get("payload"), names)
+        used = thread_transfer.used_sub_agents(
+            session.get("payload"), names, tool_name_to_agent
+        )
         if used is None:
             return set(names)
         required.update(used)
@@ -190,6 +203,10 @@ async def _conversation_markdown(agent_id: str, thread_id: str) -> str:
     副本是「附加价值」，任何一步失败都不应该让整次导出失败，因此这里全部兜底。
     """
     options = _render_settings()
+    try:
+        tool_labels = subagent_tool_display_names(config_store.load(agent_id))
+    except Exception:  # noqa: BLE001 — 可读副本不因配置读取失败而影响导出主体
+        tool_labels = {}
     parts: list[str] = []
     try:
         main_messages = await chat_manager.main_thread_messages(agent_id, thread_id)
@@ -199,7 +216,10 @@ async def _conversation_markdown(agent_id: str, thread_id: str) -> str:
         try:
             parts.append(
                 render_messages_to_markdown_string(
-                    main_messages, title="主 agent 历史", **options
+                    main_messages,
+                    title="主 agent 历史",
+                    tool_labels=tool_labels,
+                    **options,
                 )
             )
         except Exception:  # noqa: BLE001
@@ -554,6 +574,10 @@ async def _create_config_from_export(
         raise HTTPException(
             status_code=400, detail=f"会话文件里的 multi-agent 配置无法在本机使用：{exc}"
         )
+    try:
+        canonicalize_and_validate_subagent_names(cfg)
+    except SubagentNameError as exc:
+        raise HTTPException(status_code=400, detail=f"会话文件里的子 agent 配置不可用：{exc}")
 
     # 身份三件套由名称派生（与 create_agent 完全一致）
     cfg.name = name

@@ -206,7 +206,7 @@ function formatToolResultText(raw, cfg) {
   }
   return { display, truncated, obj };
 }
-function buildToolResultHtml(name, raw) {
+function buildToolResultHtml(name, raw, displayName) {
   const cfg = toolResultDisplayCfg("stream");
   const { display, truncated, obj } = formatToolResultText(raw, cfg);
   let btn = "";
@@ -216,7 +216,7 @@ function buildToolResultHtml(name, raw) {
   }
   const body = esc(display).replace(/\r\n/g, "\n").replace(/\n/g, "<br>");
   const truncNote = truncated ? `<div class="tool-result-trunc">${t("…（已按设置截断显示）")}</div>` : "";
-  const head = `✅ ${t("工具结果")} (<code>${esc(name)}</code>)`;
+  const head = `✅ ${t("工具结果")} (<code>${esc(displayName || name)}</code>)`;
   return `<div class="tool-result-wrap tool-msg-block"><div class="tool-result-body">${btn}<div class="tool-result-head">${head}</div><div class="tool-result-text">${body}</div>${truncNote}</div></div>`;
 }
 
@@ -321,4 +321,3 @@ function askSummaryPercent(defaultPercent, totalTokens, opts) {
     updatePreview();
   });
 }
-

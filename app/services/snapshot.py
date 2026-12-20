@@ -21,6 +21,7 @@ from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.config.settings import load_settings
+from app.config.subagent_names import subagent_tool_display_names
 from app.services.history_render import (
     _find_messages_channel,
     render_checkpoint_to_markdown_string,
@@ -416,6 +417,13 @@ def _render_saved_channels(record: dict) -> None:
     绝不让整份快照打不开。
     """
     settings = _history_settings()
+    try:
+        from app.config.store import ConfigStore
+
+        cfg = ConfigStore(CONFIG_DIR.parent).load(str(record.get("agent_id") or ""))
+        tool_labels = subagent_tool_display_names(cfg)
+    except Exception:  # noqa: BLE001 — 已删除 agent 的快照没有当前配置，仍可正常浏览
+        tool_labels = {}
 
     old_main = record.get("main")
     main_msgs = record.get("main_messages")
@@ -423,7 +431,9 @@ def _render_saved_channels(record: dict) -> None:
         if isinstance(main_msgs, list) and main_msgs:
             objs = [dict_to_message(m) for m in main_msgs if isinstance(m, dict)]
             record["main"] = render_checkpoint_to_markdown_string(
-                _make_main_checkpoint_tuple(record, objs), **settings
+                _make_main_checkpoint_tuple(record, objs),
+                tool_labels=tool_labels,
+                **settings,
             )
         else:
             # 该通道没有原始消息（旧格式）：保留记录里已渲染的 Markdown

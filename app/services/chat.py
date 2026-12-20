@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage
 
 from app.config.store import ConfigStore
 from app.config.models import MultiAgentConfig
+from app.config.subagent_names import subagent_tool_display_names
 from app.runtime.graph_builder import build_world
 from app.runtime.persistence import build_persistence
 from app.runtime.streaming import has_unanswered_human_tail as run_graph_has_unanswered_human_tail
@@ -132,13 +133,15 @@ class AgentRuntime:
         echo_user: bool = True,
     ):
         config_dict = {"configurable": {"thread_id": thread_id}}
+        tool_labels = subagent_tool_display_names(self.config)
         return await run_agent_stream(
             self.graph,
             config_dict,
             user_input,
             emit,
             on_interrupt,
-            sub_agent_names={s.name for s in self.config.sub_agents},
+            sub_agent_names=set(tool_labels),
+            sub_agent_tool_labels=tool_labels,
             sub_agent_state_keys={s.name: s.state_messages_key for s in self.config.sub_agents},
             control=control,
             echo_user=echo_user,
@@ -392,6 +395,7 @@ class ChatManager:
     ) -> str | None:
         config = self.config_store.load(agent_id)
         settings = _load_history_settings(self.config_store._dir)
+        settings["tool_labels"] = subagent_tool_display_names(config)
         return await threads_service.get_thread_history_markdown(
             config.checkpoint_conn_string, thread_id, retractable=retractable, **settings
         )

@@ -890,7 +890,7 @@ class SessionStream {
         const isSub = typeof msg.source === "string" && msg.source.startsWith("sub:");
         if (isSub && settingsCache && settingsCache.show_sub_agent_tools === false) break;
         this._leaveLoading("thinking", msg.source || "main");
-        let tcHtml = `\n\n🔧 **${t("工具调用")}**: \`${esc(msg.name)}\`\n\n`;
+        let tcHtml = `\n\n🔧 **${t("工具调用")}**: \`${esc(msg.display_name || msg.name)}\`\n\n`;
         if (msg.args && Object.keys(msg.args).length) tcHtml += "```json\n" + JSON.stringify(msg.args, null, 2) + "\n```\n\n";
         if (isSub) this._pushSub(msg.source.replace(/^sub:/, ""), "tool", tcHtml);
         else this._pushMain("tool", tcHtml);
@@ -901,7 +901,7 @@ class SessionStream {
         const isSub = typeof msg.source === "string" && msg.source.startsWith("sub:");
         if (isSub && settingsCache && settingsCache.show_sub_agent_tools === false) break;
         this._leaveLoading("thinking", msg.source || "main");
-        const rHtmlRaw = buildToolResultHtml(msg.name, msg.content);
+        const rHtmlRaw = buildToolResultHtml(msg.name, msg.content, msg.display_name);
         // 流式工具结果是自己拼的 HTML（不走 renderMd），配对符号着色在这里补一次。
         const rHtml = pairRenderEnabled() ? colorizePairHtml(rHtmlRaw, "render") : rHtmlRaw;
         if (isSub) this._pushSub(msg.source.replace(/^sub:/, ""), "tool_result", rHtml);

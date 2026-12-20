@@ -49,11 +49,34 @@ const PH = {
   root_dir: "例如 C:\\Agent_WorkPlace",
   emb_cache: "留空则使用默认缓存目录",
   sub_name: "例如 web_search_agent",
+  sub_call_name: "例如 research_agent",
   sub_description: "例如：负责联网搜索，将需要查询的内容与注意事项告知它，它会返回检索到的原文片段。",
   sub_system_prompt: "例如：你是一名联网搜索子 agent，负责为主 agent 检索网页信息，最终输出检索到的原文或相关片段。",
   sub_api_key: "例如 sk-...",
 };
 const ph = (key) => (settingsCache && settingsCache.show_placeholders !== false) ? ` placeholder="${esc(t(PH[key]))}"` : "";
+
+/* 子 Agent 的“调用名”与主 Agent 保留工具名列。
+ * 与 app/config/subagent_names.py 保持一致；名称合规时直接用名称，不会生成 call_name。 */
+const SUBAGENT_TOOL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const MAIN_RESERVED_TOOL_NAMES = new Set([
+  "read_memory", "write_memory",
+  "read_file", "write_file", "edit_file", "list_directory",
+  "copy_file", "move_file", "file_delete", "file_search",
+  "tool_01_click", "tool_02_type_in_content", "tool_03_scroll", "tool_04_drag",
+  "tool_05_type_in_select", "tool_06_interact_sequence", "tool_07_searchable_dropdown",
+  "tool_08_click_dropdown", "tool_10_get_full_viewport", "tool_20_list_tabs",
+  "tool_21_switch_tab", "tool_30_go_back", "tool_31_refresh", "tool_32_close_tab",
+  "tool_33_navigate", "tool_40_return_urls_of_opened_tags",
+]);
+const subagentNorm = (v) => String(v == null ? "" : v).trim();
+const subagentFold = (v) => subagentNorm(v).replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+const subagentNameIsDirect = (v) => SUBAGENT_TOOL_NAME_RE.test(subagentNorm(v));
+const subagentToolNameIsReserved = (v) => MAIN_RESERVED_TOOL_NAMES.has(subagentFold(v));
+const subagentNameNeedsCall = (v) => {
+  const name = subagentNorm(v);
+  return !!name && !subagentNameIsDirect(name);
+};
 const slugify = (s) => (s || "").trim().replace(/[^0-9a-zA-Z\u4e00-\u9fa5_-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "agent";
 
 // tooltip 智能定位：优先右侧，空间不足翻左侧，两侧都不足则收窄宽度自动换行；
@@ -890,6 +913,104 @@ function onBrowserTakeoverToggle(chk) {
   syncBrowserTakeoverUI();
 }
 
+/* ===== 子 Agent 名称 / 调用名校验 =====
+ * 合规名称直接用作工具名，不生成调用名；不合规名称才显示右侧调用名输入框。
+ * 所有名称与显式调用名共用同一个互斥池，另外排除主 Agent 的固定保留工具名。 */
+function subagentNameError(name) {
+  if (!name) return t("请填写子 Agent 名称");
+  if (!subagentNameIsDirect(name)) return "";
+  if (subagentToolNameIsReserved(name)) {
+    return t("子 Agent 名称「{name}」是主 Agent 的保留工具名，请修改名称。").replace("{name}", name);
+  }
+  return "";
+}
+
+function subagentCallNameError(callName) {
+  if (!callName) return t("请填写调用名");
+  if (!subagentNameIsDirect(callName)) {
+    return t("调用名不符合规范：必须以英文字母或下划线开头，只能包含英文字母、数字、下划线和短横线，最多 64 个字符。");
+  }
+  if (subagentToolNameIsReserved(callName)) {
+    return t("调用名「{name}」是主 Agent 的保留工具名，不能使用。").replace("{name}", callName);
+  }
+  return "";
+}
+
+function validateSubagentForm(showAll = false) {
+  const rows = $$(".subagent-box").map((box, index) => {
+    const nameEl = box.querySelector('[data-f="name"]');
+    const callEl = box.querySelector('[data-f="call_name"]');
+    const callCol = box.querySelector('[data-f="call_name_col"]');
+    const name = subagentNorm(nameEl && nameEl.value);
+    const needsCall = subagentNameNeedsCall(name);
+    if (callCol) callCol.hidden = !needsCall;
+    const row = box.querySelector(".sub-name-row");
+    if (row) row.classList.toggle("has-call", needsCall);
+    if (!needsCall && callEl && callEl.value) callEl.value = "";
+    const callName = needsCall && callEl ? subagentNorm(callEl.value) : "";
+    return {
+      index, box, nameEl, callEl,
+      nameElError: box.querySelector('[data-f="name_error"]'),
+      callElError: box.querySelector('[data-f="call_name_error"]'),
+      name, callName, needsCall,
+      nameErr: subagentNameError(name),
+      callErr: needsCall ? subagentCallNameError(callName) : "",
+      nameConflict: "", callConflict: "",
+    };
+  });
+
+  // 互斥池：每个子 Agent 的 name 占一个值；只有不合规名称才再放入显式调用名。
+  // 合规名称不会额外生成一条同名 call_name，因此不和自己冲突。
+  const entries = [];
+  rows.forEach((row) => {
+    if (row.name) entries.push({ row, field: "name", value: row.name, folded: subagentFold(row.name) });
+    if (row.needsCall && row.callName) entries.push({ row, field: "call_name", value: row.callName, folded: subagentFold(row.callName) });
+  });
+  const groups = new Map();
+  entries.forEach((entry) => {
+    if (!groups.has(entry.folded)) groups.set(entry.folded, []);
+    groups.get(entry.folded).push(entry);
+  });
+  groups.forEach((items) => {
+    if (new Set(items.map((item) => item.row.index)).size < 2) return;
+    const involved = items.map((item) => {
+      const kind = item.field === "name" ? t("名称") : t("调用名");
+      return t("第 {n} 个子 Agent 的{kind}「{value}」")
+        .replace("{n}", String(item.row.index + 1))
+        .replace("{kind}", kind)
+        .replace("{value}", item.value);
+    }).join(lang === "zh" ? "、" : ", ");
+    const message = t("同一 multi-agent 内所有子 Agent 的名称和调用名共用互斥池，不能重名（英文字母不区分大小写）：{items}")
+      .replace("{items}", involved);
+    items.forEach((item) => {
+      if (item.field === "name") item.row.nameConflict = message;
+      else item.row.callConflict = message;
+    });
+  });
+
+  let firstInvalid = null;
+  let firstMessage = "";
+  rows.forEach((row) => {
+    const nameMsg = [row.nameErr, row.nameConflict].filter(Boolean).join(" ");
+    const callMsg = [row.callErr, row.callConflict].filter(Boolean).join(" ");
+    const show = showAll || row.box.dataset.touched === "1" || !!row.nameConflict || !!row.callConflict;
+    const renderError = (el, msg) => {
+      if (!el) return;
+      el.hidden = !(show && msg);
+      el.textContent = show && msg ? msg : "";
+    };
+    renderError(row.nameElError, nameMsg);
+    renderError(row.callElError, row.needsCall ? callMsg : "");
+    if (row.nameEl) row.nameEl.setAttribute("aria-invalid", show && nameMsg ? "true" : "false");
+    if (row.callEl) row.callEl.setAttribute("aria-invalid", show && row.needsCall && callMsg ? "true" : "false");
+    if (!firstInvalid) {
+      if (nameMsg) { firstInvalid = row.nameEl; firstMessage = nameMsg; }
+      else if (row.needsCall && callMsg) { firstInvalid = row.callEl; firstMessage = callMsg; }
+    }
+  });
+  return { ok: !firstInvalid, firstInvalid, firstMessage };
+}
+
 function subAgentBox(s, key, canEdit) {
   const isNewSub = !s;
   s = s || { name: "", description: "", system_prompt: "", api_key: "", llm_provider_name: "deepseek:deepseek-v4-pro", mcp_servers: [], summary: { flush_history_tokenwise: 200000, solid_summarize_tokenwise: null, reserve_message_round: 4 }, react_prompt: true, browser_takeover: false };
@@ -923,10 +1044,26 @@ function subAgentBox(s, key, canEdit) {
   const div = document.createElement("div");
   div.className = "subagent-box";
   div.dataset.key = key;
+  const showSubCall = subagentNameNeedsCall(s.name);
   div.innerHTML = `
     <div class="sub-head"><span class="name">🧩 ${t("子 agent")}</span>${canEdit ? `<button class="btn danger small" data-act="remove" type="button">${t("移除")}</button>` : ""}</div>
     <div class="form-grid">
-      <div class="field"><label>${t("名称")} name ${info("子 agent 标识，会作为工具名呈现给主 agent，创建后不可更改。")}</label><input data-f="name" value="${esc(s.name)}" ${canEdit ? "" : "readonly"}${ph("sub_name")}></div>
+      <div class="field full sub-name-field">
+        <div class="sub-name-row${showSubCall ? " has-call" : ""}">
+          <div class="sub-name-col">
+            <label>${t("名称")} name ${info("子 Agent 的显示名称；名称不能直接作为模型工具名时，需要在右侧填写调用名。创建后不可更改。")}</label>
+            <input data-f="name" value="${esc(s.name)}" ${canEdit ? "" : "readonly"}${ph("sub_name")} aria-invalid="false">
+            <span class="err-hint sub-name-error" data-f="name_error" hidden></span>
+          </div>
+          <div class="sub-name-col sub-call-col" data-f="call_name_col" ${showSubCall ? "" : "hidden"}>
+            <label>${t("调用名")} ${info("“名称”是给你看的，可以写中文；“调用名”是交给模型服务商的工具名，所以必须以英文字母或下划线开头，只能包含英文字母、数字、下划线和短横线，最多 64 个字符。例如名称“研究助手”可以填调用名 research_agent。它不能和其它子 Agent 的名称或调用名重名，也不能使用主 Agent 的保留工具名。这只影响主 Agent 怎么调用它，不改变子 Agent 的名称和已有历史。")}</label>
+            <input data-f="call_name" value="${showSubCall ? esc(s.call_name || "") : ""}" ${canEdit ? "" : "readonly"}${ph("sub_call_name")} aria-invalid="false">
+            <span class="sub-call-hint">${t("主 Agent 调用它时使用的名字：以英文字母或下划线开头，可用英文字母、数字、下划线和短横线，最多 64 个字符")}</span>
+            <span class="lock-hint">${canEdit ? t("保存后不可更改") : t("创建后不可更改")}</span>
+            <span class="err-hint sub-name-error" data-f="call_name_error" hidden></span>
+          </div>
+        </div>
+      </div>
       <div class="field full takeover-switch-field" data-f="browser_takeover_field">
         <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" data-f="browser_takeover" ${s.browser_takeover ? "checked" : ""}> 🌐 ${t("开启浏览器接管功能")} ${info("开启后，会向该子 agent 注入一组浏览器接管工具（占用上下文）。只有需要让这个子 agent 操作浏览器时才开启。<br/><br/>⚠ 主 agent 与所有子 agent 中只能有一个开启浏览器接管（同一个会话里主 / 子 agent 共用同一个浏览器实例）：主 agent 已开启时这里不会显示；多个子 agent 之间也只能开启一个，勾选后其余开关都会隐藏。<br/><br/>由子 agent 开启时，会话页只显示「打开浏览器」以及按状态出现的「放弃浏览器接管权 / 接管已有浏览器」按钮（「提示Agent开始接管浏览器」「隐私遮蔽模式」「注入 敏感信息替换列表」目前只在主 agent 开启时提供）。")}</label>
       </div>
@@ -1039,6 +1176,14 @@ function subAgentBox(s, key, canEdit) {
 
   bindSumThresholds(div);
   bindModelBlock(div);
+  const subNameInput = div.querySelector('[data-f="name"]');
+  const subCallInput = div.querySelector('[data-f="call_name"]');
+  const validateTouchedSub = () => {
+    div.dataset.touched = "1";
+    validateSubagentForm(false);
+  };
+  if (subNameInput) subNameInput.addEventListener("blur", validateTouchedSub);
+  if (subCallInput) subCallInput.addEventListener("blur", validateTouchedSub);
   return div;
 }
 
@@ -1131,8 +1276,11 @@ function collectSubAgent(box) {
   // 浏览器接管：隐藏（因为别的 agent 已开启）不影响取值——控件仍在 DOM 里，
   // 是否真的保存为 true 由 buildPayload 统一收敛成「只有一个开启」。
   const btEl = box.querySelector('[data-f="browser_takeover"]');
+  const nameValue = subagentNorm(get("name"));
+  const callNameValue = subagentNameNeedsCall(nameValue) ? subagentNorm(get("call_name")) : "";
   return {
-    name: get("name"),
+    name: nameValue,
+    ...(callNameValue ? { call_name: callNameValue } : {}),
     description: get("description"),
     system_prompt: get("system_prompt"),
     api_key: modelBlock.api_key,
@@ -1295,6 +1443,15 @@ function validateAgentName(raw) {
 
 async function saveConfig(cfg, isNew, isDefault) {
   try {
+    // 点击保存本身也算“输入完毕”：重新读取全部最新值，不能沿用旧校验结果。
+    const subCheck = validateSubagentForm(true);
+    if (!subCheck.ok) {
+      if (subCheck.firstInvalid) {
+        subCheck.firstInvalid.scrollIntoView({ block: "center" });
+        subCheck.firstInvalid.focus();
+      }
+      return toast(subCheck.firstMessage || t("请检查子 agent 的名称和调用名"), true);
+    }
     const payload = buildPayload(cfg);
     // 默认配置模板允许不填名称（它只是新建时的预填内容）；真正的 multi-agent 必须填。
     if (!isDefault || payload.name) {
@@ -1305,8 +1462,6 @@ async function saveConfig(cfg, isNew, isDefault) {
     if (payload.postgres.store_namespace.some(x => x.includes("."))) {
       return toast(t("长期记忆分组的单个层级不能包含点号，请用逗号分隔层级（例如 teamA,projectX）"), true);
     }
-    if (payload.sub_agents.some(s => !(s.name || "").trim())) return toast(t("子 agent 名称不能为空"), true);
-
     if (isDefault) { await api("/api/default", { method: "PUT", body: JSON.stringify(payload) }); toast(t("默认配置已保存")); goAgents(); }
     else if (isNew) {
       await api("/api/agents", { method: "POST", body: JSON.stringify(payload) });
@@ -1318,4 +1473,3 @@ async function saveConfig(cfg, isNew, isDefault) {
     else { payload.agent_id = S.agentId; await api("/api/agents/" + encodeURIComponent(S.agentId), { method: "PUT", body: JSON.stringify(payload) }); toast(t("已保存")); goAgents(); }
   } catch (e) { toast(e.message, true); }
 }
-

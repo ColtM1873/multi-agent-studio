@@ -171,7 +171,11 @@ def _field(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
+def used_sub_agents(
+    payload: Any,
+    names: Iterable[str],
+    tool_name_to_agent: dict[str, str] | None = None,
+) -> set[str] | None:
     """从现有导出数据判断一个会话用过哪些子 agent（只读，不要求导出端改格式）。
 
     返回「调用过或已有子图数据」的子 agent 名字；``None`` 表示无法可靠判断，
@@ -185,6 +189,11 @@ def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
     - 初始 checkpoint 可能还没有 messages 通道（例如只有 ``__start__``），按空消息处理。
     """
     wanted = {str(name) for name in (names or []) if str(name)}
+    tool_map = {
+        str(tool_name): str(agent_name)
+        for tool_name, agent_name in (tool_name_to_agent or {}).items()
+        if str(tool_name) and str(agent_name)
+    }
     if not wanted:
         return set()
     if not isinstance(payload, dict):
@@ -234,10 +243,14 @@ def used_sub_agents(payload: Any, names: Iterable[str]) -> set[str] | None:
                     name = _field(call, "name")
                     if isinstance(name, str) and name in wanted:
                         used.add(name)
+                    elif isinstance(name, str) and tool_map.get(name) in wanted:
+                        used.add(tool_map[name])
             if _field(message, "type") == "tool":
                 name = _field(message, "name")
                 if isinstance(name, str) and name in wanted:
                     used.add(name)
+                elif isinstance(name, str) and tool_map.get(name) in wanted:
+                    used.add(tool_map[name])
         for channel in state_dict_channels:
             mapping = values.get(channel)
             if isinstance(mapping, dict):

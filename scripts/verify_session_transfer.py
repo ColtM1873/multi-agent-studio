@@ -246,6 +246,18 @@ def check_compat() -> None:
     ok, reason = session_archive.sub_agent_compat(exported, local_ok)
     assert ok, f"本机子 agent 更多时应可迁入：{reason}"
 
+    alias_exported = [
+        {"name": "研究助手", "call_name": "research_agent", "state_messages_key": "研究助手_messages"}
+    ]
+    alias_local = [
+        {"name": "研究助手", "call_name": "research_agent", "state_messages_key": "研究助手_messages"}
+    ]
+    ok, reason = session_archive.sub_agent_compat(alias_exported, alias_local)
+    assert ok, f"同调用名的中文名称子 agent 应可迁入：{reason}"
+    wrong_alias = [dict(alias_local[0], call_name="another_agent")]
+    ok, reason = session_archive.sub_agent_compat(alias_exported, wrong_alias)
+    assert not ok and "调用名" in reason, f"调用名不一致应不可迁入：{reason}"
+
     ok, reason = session_archive.sub_agent_compat(exported, local_ok[:1])
     assert not ok and "docs" in reason, f"缺子 agent 应不可迁入：{reason}"
 
@@ -317,6 +329,19 @@ def check_usage_detection() -> None:
     payload = _usage_payload([([HumanMessage(content="开始"), called], None)])
     used = thread_transfer.used_sub_agents(payload, ["worker", "docs"])
     assert used == {"worker"}, f"主图工具调用应识别为已用：{used}"
+    aliased = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "research_agent", "args": {"instruction": "做点事"}, "id": "call_alias"}
+        ],
+    )
+    alias_payload = _usage_payload([([HumanMessage(content="开始"), aliased], None)])
+    used = thread_transfer.used_sub_agents(
+        alias_payload,
+        ["研究助手", "docs"],
+        {"research_agent": "研究助手"},
+    )
+    assert used == {"研究助手"}, f"显式调用名应归到显示名称：{used}"
     assert thread_transfer.used_sub_agents(payload, ["docs"]) == set(), (
         "未调用的子 agent 应可确认未用过"
     )
