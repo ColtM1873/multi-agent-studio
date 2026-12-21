@@ -653,6 +653,7 @@ async def build_world(
     search_memory_threshold: float = SEARCH_MEMORY_THRESHOLD,
     attach_memory_threshold: float = ATTACH_MEMORY_THRESHOLD,
     pdf_table_extraction: bool = True,
+    file_tools_page_info: bool = True,
     simplified_file_tools: bool = False,
     mcp_tools_mode: str = "strict",
 ) -> CompiledStateGraph:
@@ -706,7 +707,9 @@ async def build_world(
     main_root_dir = (main_file_tools.root_dir or "").strip()
 
     pass_in_tools = (
-        build_file_tools(main_root_dir, pdf_table_extraction) if main_file_tools_on else []
+        build_file_tools(main_root_dir, pdf_table_extraction, file_tools_page_info)
+        if main_file_tools_on
+        else []
     )
 
     def sub_file_tools_of(spec: SubAgentConfig) -> list[Any]:
@@ -723,7 +726,7 @@ async def build_world(
         root_dir = (sub_file_tools.root_dir or "").strip()
         if sub_file_tools.use_main_root and main_file_tools_on and main_root_dir:
             root_dir = main_root_dir
-        return build_file_tools(root_dir, pdf_table_extraction)
+        return build_file_tools(root_dir, pdf_table_extraction, file_tools_page_info)
 
     sub_agent_specs_list = config.sub_agents
     num_of_sub_agents = len(sub_agent_specs_list)

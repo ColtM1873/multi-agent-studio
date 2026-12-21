@@ -29,6 +29,10 @@
       `!"#$%&'` 这类乱码）会被识别并替换成一条**占位提示**，不再输出乱码；数学字体
       （LaTeX txfonts 等）的符号按 PDF 里的字形名还原（∑ / ≠ / 矩阵括号 / `(cid:N)`）；
       页脚页码会被剔除、双栏页面按「左栏读到底再读右栏」排序、行尾连字符会合并。
+    - **DOCX 页码（进阶设置「文件读写工具 带有页码信息」，默认开启）**：仅当本机
+      Microsoft Word COM 可用时，用 Word 按真实排版逐页加书签、再经 MarkItDown 转出
+      Markdown，每页前插入一行 `page N / 总页数`；取不到页码时静默回退普通 MarkItDown
+      转换（不注入任何说明）。启动时若 Word COM 不可用会自动关闭该设置。
     - **其余格式**：用 MarkItDown 转 Markdown。
   - **转换副本落盘**：读取**专有格式**（`_PROPRIETARY_DOC_EXTENSIONS`）时，会把完整转换结果
     **落成相同目录下的同名 `.md` 副本**（如 `the-new-SOTA-paper.pdf` → `the-new-SOTA-paper.md`；
@@ -47,14 +51,19 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import io
+import logging
 import os
 import re
 import shutil
 import threading
+import zipfile
 from typing import Annotated, Callable, Iterator, Optional
 
 from langchain_core.tools import tool as langchain_tool
 from langchain_core.tools.base import BaseTool
+
+logger = logging.getLogger(__name__)
 
 # 与 opencode 一致的读取上限
 DEFAULT_READ_LIMIT = 2000
@@ -148,11 +157,18 @@ def _get_markitdown():
             return None
 
 
-def _convert_to_markdown(path: str, pdf_table_extraction: bool = True) -> tuple[bool, str]:
+def _convert_to_markdown(
+    path: str,
+    pdf_table_extraction: bool = True,
+    file_tools_page_info: bool = False,
+) -> tuple[bool, str]:
     """把富格式文件转成 Markdown 文本。失败返回 (False, 原因)。
 
     - PDF：优先走「pdfminer 正文 + pdfplumber 基于框线表格」的自研路径；
       失败或结果为空时回退 MarkItDown。
+    - DOCX 且 file_tools_page_info=True：先用 Word COM 按真实排版逐页加书签，
+      在转换前后把书签换成分页哨兵，给每页加上 "page N / 总页数" 页头；
+      取不到页码时静默回退普通的 MarkItDown 转换（不注入任何页码信息）。
     - 其余格式：走 MarkItDown。
     """
     if os.path.splitext(path)[1].lower() == ".pdf":
@@ -165,14 +181,21 @@ def _convert_to_markdown(path: str, pdf_table_extraction: bool = True) -> tuple[
             return True, md_text
         return False, text_or_err or md_text
 
+    if os.path.splitext(path)[1].lower() == ".docx" and file_tools_page_info:
+        paged = _convert_docx_with_word_pages(path)
+        if paged is not None:
+            return True, paged
+
     return _convert_with_markitdown(path)
 
 
 def convert_file_to_markdown(path: str, pdf_table_extraction: bool = True) -> tuple[bool, str]:
     """把富格式文件转成 Markdown 文本（供 file tools 之外的调用方复用）。
 
-    会话页「将本地PDF转换为md」按钮走这里：与 `read_file` 完全同一套转换路径
-    （PDF 用 pdfminer 正文 + pdfplumber 框线表格；其余格式用 MarkItDown），
+    会话页「将本地PDF转换为md」按钮走这里：PDF 用 pdfminer 正文 + pdfplumber
+    框线表格；其余格式用 MarkItDown。这里**不启用** file tools 的
+    「文件读写工具 带有页码信息」（docx 的 Word COM 页码注入只在 `read_file`
+    带开关调用 `_convert_to_markdown(..., file_tools_page_info=True)` 时生效）。
     `pdf_table_extraction` 即进阶设置里的「📄 PDF 表格提取」。
     返回 (是否成功, Markdown 文本或失败原因)。
     """
@@ -192,6 +215,200 @@ def _convert_with_markitdown(path: str) -> tuple[bool, str]:
         return True, text
     except Exception as e:
         return False, f"MarkItDown 转换失败：{e}"
+
+
+def _convert_with_markitdown_stream(data: bytes, extension: str) -> tuple[bool, str]:
+    """用 MarkItDown 转换内存里的文件字节（用于插入了分页哨兵的临时 docx）。"""
+    md = _get_markitdown()
+    if md is None:
+        return False, "markitdown 未安装，无法转换该格式。"
+    try:
+        result = md.convert_stream(io.BytesIO(data), file_extension=extension)
+        text = result.markdown or ""
+        if not text.strip():
+            return False, "转换结果为空。"
+        return True, text
+    except Exception as e:
+        return False, f"MarkItDown 转换失败：{e}"
+
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _inject_docx_page_sentinels(docx_bytes: bytes, page_tokens: list[str]) -> Optional[bytes]:
+    """把 Word 保存的逐页书签替换成一串纯字母数字的页边界哨兵文本。
+
+    书签由 ``word_com.build_bookmarked_docx`` 添加（名字就是 token）。这里在
+    ``word/document.xml`` 的每个 ``w:bookmarkStart`` 后面插入一个 ``w:r/w:t``，
+    让 MarkItDown/mammoth 把 token 当普通文本输出到对应的位置；随后调用方按
+    token 把 Markdown 切成页。任何一步不符合预期都返回 None（调用方回退）。
+    """
+    try:
+        from lxml import etree
+    except Exception:
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zin:
+            items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+        root = None
+        for info, data in items:
+            if info.filename == "word/document.xml":
+                parser = etree.XMLParser(resolve_entities=False, no_network=True)
+                root = etree.fromstring(data, parser=parser)
+                break
+        if root is None or not page_tokens or len(set(page_tokens)) != len(page_tokens):
+            return None
+
+        w_name = f"{{{_W_NS}}}name"
+        wanted = set(page_tokens)
+        found: dict[str, list] = {}
+        for element in root.iter(f"{{{_W_NS}}}bookmarkStart"):
+            name = element.get(w_name)
+            if name in wanted:
+                found.setdefault(name, []).append(element)
+        for token in page_tokens:
+            if len(found.get(token, [])) != 1:
+                return None
+
+        for token in page_tokens:
+            bookmark = found[token][0]
+            parent = bookmark.getparent()
+            if parent is None:
+                return None
+            run = etree.Element(f"{{{_W_NS}}}r")
+            text = etree.SubElement(run, f"{{{_W_NS}}}t")
+            text.text = token
+            parent.insert(parent.index(bookmark) + 1, run)
+
+        new_document = etree.tostring(
+            root, xml_declaration=True, encoding="UTF-8", standalone=True
+        )
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as zout:
+            for info, data in items:
+                if info.filename == "word/document.xml":
+                    data = new_document
+                zout.writestr(info, data)
+        return out.getvalue()
+    except Exception:
+        logger.debug("注入 docx 分页哨兵失败", exc_info=True)
+        return None
+
+
+def _markdown_table_context_by_line(lines: list[str]) -> dict[int, list[str]]:
+    """表体行 → 该表表头两行（表头行 + 分隔行）的映射。
+
+    仅用于「页边界落在表格行的行首」时，把表头补回到新页的表开头。
+    普通文本行（不以 | 开头）不会进入映射。
+    """
+    def _is_delimiter(line: str) -> bool:
+        s = line.strip()
+        return "|" in s and "-" in s and re.fullmatch(r"[\|\s:\-]+", s) is not None
+
+    contexts: dict[int, list[str]] = {}
+    i = 0
+    n = len(lines)
+    while i < n:
+        if lines[i].lstrip().startswith("|"):
+            j = i
+            while j < n and lines[j].lstrip().startswith("|"):
+                j += 1
+            if j - i >= 2 and _is_delimiter(lines[i + 1]):
+                header = lines[i : i + 2]
+                for k in range(i + 2, j):
+                    contexts[k] = header
+            i = j
+        else:
+            i += 1
+    return contexts
+
+
+def _format_markdown_with_page_markers(
+    markdown: str, page_tokens: list[str], total: int
+) -> Optional[str]:
+    """把带页哨兵的 Markdown 整理成每页 ``page N / 总页数`` + 页内容。
+
+    页头加在行号处理之前（raw markdown 阶段），之后再交给 ``_paginate_lines``。
+    token 出现次数/顺序对不上等异常返回 None（调用方回退，不注入页码）。
+    """
+    if total < 1 or len(page_tokens) != total:
+        return None
+    positions: list[int] = []
+    for token in page_tokens:
+        if markdown.count(token) != 1:
+            return None
+        positions.append(markdown.find(token))
+    if any(positions[i] >= positions[i + 1] for i in range(total - 1)):
+        return None
+
+    lines = markdown.split("\n")
+    ctx_by_line = _markdown_table_context_by_line(lines)
+    token_ctx: list[Optional[list[str]]] = []
+    for pos in positions:
+        line_no = markdown.count("\n", 0, pos)
+        token_ctx.append(ctx_by_line.get(line_no))
+
+    chunks: list[str] = []
+    prev = 0
+    for pos, token in zip(positions, page_tokens):
+        chunks.append(markdown[prev:pos])
+        prev = pos + len(token)
+    chunks.append(markdown[prev:])
+
+    # chunks[0] 是第 1 页书签之前的文本（正常为空）；chunks[1..N] 是各页原始内容。
+    page_chunks = chunks[1:]
+    if len(page_chunks) != total:
+        return None
+    if chunks[0].strip():
+        page_chunks[0] = chunks[0] + page_chunks[0]
+
+    pages = [page_chunks[0]]
+    for i in range(1, total):
+        prev_content = pages[-1]
+        next_content = page_chunks[i]
+        prev_lines = prev_content.split("\n")
+        tail = prev_lines[-1] if prev_lines else ""
+        # 页边界落在表格行首时，前一页末尾通常只剩该行的前导竖线/空白（如 "| "）。
+        # 把它从上一页摘掉、挂到下一页内容前；若该边界在表体行内，补回表头两行。
+        if "|" in tail and not tail.strip(" \t|"):
+            pages[-1] = "\n".join(prev_lines[:-1])
+            next_content = tail + next_content
+            ctx = token_ctx[i]
+            if ctx:
+                next_content = "\n".join(ctx) + "\n" + next_content
+        pages.append(next_content)
+
+    out: list[str] = []
+    for idx, content in enumerate(pages, 1):
+        content = content.strip("\n")
+        out.append(f"page {idx} / {total}")
+        if content:
+            out.append(content)
+    return "\n".join(out)
+
+
+def _convert_docx_with_word_pages(path: str) -> Optional[str]:
+    """用 Word COM 取真实分页，返回带页头的 Markdown；任何环节失败返回 None。"""
+    try:
+        from app.runtime.word_com import build_bookmarked_docx
+
+        built = build_bookmarked_docx(path)
+        if not built:
+            return None
+        docx_bytes, pages, page_tokens = built
+        marked = _inject_docx_page_sentinels(docx_bytes, page_tokens)
+        if marked is None:
+            return None
+        ok, markdown = _convert_with_markitdown_stream(marked, ".docx")
+        if not ok:
+            return None
+        paged = _format_markdown_with_page_markers(markdown, page_tokens, pages)
+        if paged is None:
+            logger.info("docx 分页哨兵与 Word 页数对不上，回退为不带页码的转换：%s", path)
+        return paged
+    except Exception:
+        logger.debug("docx Word 分页转换失败，回退普通转换", exc_info=True)
+        return None
 
 
 def _is_markitdown_ext(path: str) -> bool:
@@ -1050,10 +1267,16 @@ def _paginate_lines(raw_lines: list[str], offset: Optional[int], limit: int) -> 
 # ---------------------------------------------------------------------------
 # build_file_tools：用闭包把 root_dir 绑定到每个工具（每个 agent 一份）
 # ---------------------------------------------------------------------------
-def build_file_tools(root_dir: str, pdf_table_extraction: bool = True) -> list[BaseTool]:
+def build_file_tools(
+    root_dir: str,
+    pdf_table_extraction: bool = True,
+    file_tools_page_info: bool = True,
+) -> list[BaseTool]:
     """构建绑定到指定 root_dir 的文件工具列表。
 
     pdf_table_extraction：读取 PDF 时是否用「基于框线」的表格提取并把表格嵌回正文。
+    file_tools_page_info：读取 .docx 时是否用 Word COM 取真实页码并输出
+        ``page N / 总页数`` 页头；取不到页码时静默回退为普通 Markdown。
     """
     root_dir = root_dir or os.getcwd()
 
@@ -1119,7 +1342,9 @@ def build_file_tools(root_dir: str, pdf_table_extraction: bool = True) -> list[B
 
         # 富格式：先转成 Markdown，再按行分页返回
         if _is_markitdown_ext(path):
-            ok, text_or_err = _convert_to_markdown(path, pdf_table_extraction)
+            ok, text_or_err = _convert_to_markdown(
+                path, pdf_table_extraction, file_tools_page_info
+            )
             if not ok:
                 return f"Error: {text_or_err}"
             markdown = text_or_err

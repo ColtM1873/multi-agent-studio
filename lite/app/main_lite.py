@@ -91,6 +91,13 @@ def _autostart_pg_services() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # 开关关闭时只读 settings.json 的字段、不做任何 COM 检查；开关开启才实际探测 Word。
+    try:
+        from app.runtime.word_com import ensure_word_com_setting_at_startup
+
+        ensure_word_com_setting_at_startup(config_store._dir)
+    except Exception:  # noqa: BLE001
+        logger.exception("检查 Word COM 分页设置失败")
     try:
         configs = config_store.list()
         seed_global_postgres(config_store._dir, configs)

@@ -49,6 +49,14 @@ def get_settings():
     return load_settings(config_store._dir).model_dump()
 
 
+@router.get("/word-com/status")
+def get_word_com_status():
+    """前端点开「文件读写工具 带有页码信息」开关时，实时确认 Word COM 是否可用。"""
+    from app.runtime.word_com import word_com_available
+
+    return {"available": bool(word_com_available())}
+
+
 def _is_sqlite_storage() -> bool:
     """Lite + SQLite 模式：没有 PostgreSQL store 库可改名/迁移。
 
@@ -90,6 +98,15 @@ def get_browser_timing():
 @router.put("/settings")
 async def put_settings(body: Settings):
     old = load_settings(config_store._dir)
+    if body.file_tools_page_info and not old.file_tools_page_info:
+        # 前端点开关时已检查过一次；这里兜底防止绕过前端/并发写入把开关留下 True。
+        from app.runtime.word_com import word_com_available
+
+        if not word_com_available():
+            raise HTTPException(
+                status_code=400,
+                detail="未检测到 Microsoft Word（Office），无法启用「文件读写工具 带有页码信息」。",
+            )
     old_store_db = old.effective_store_database()
     try:
         new_store_db = pg_databases.validate_store_database_name(body.global_store_database)
@@ -147,6 +164,7 @@ async def put_settings(body: Settings):
         or old.search_memory_threshold != body.search_memory_threshold
         or old.attach_memory_threshold != body.attach_memory_threshold
         or old.pdf_table_extraction != body.pdf_table_extraction
+        or old.file_tools_page_info != body.file_tools_page_info
         or old.simplified_file_tools != body.simplified_file_tools
         or old.browser_interactive_merge != body.browser_interactive_merge  # BID084
         or old.browser_interactive_merge_separator != body.browser_interactive_merge_separator  # BID084

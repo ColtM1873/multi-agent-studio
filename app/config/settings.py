@@ -248,6 +248,10 @@ class Settings(BaseModel):
     # 读取 PDF 时是否用「基于框线」的表格提取（pdfplumber），并把表格嵌回正文。
     # 关闭后 PDF 只返回正文文本。影响图编译（file tools 闭包），默认开启。
     pdf_table_extraction: bool = True
+    # 读取 .docx 时是否用 Word COM 取 Word 的真实分页，并给每页加
+    # 「page N / 总页数」页头。启动时会检查 Word COM：不可用则自动关闭并落盘；
+    # 用户在菜单里手动开启时也会先检查。影响图编译（file tools 闭包），默认开启。
+    file_tools_page_info: bool = True
     # 简化「文件读写功能」配置选项（进阶设置）。为 True 时回到老版本方式：
     # 主 agent 恒开启文件读写工具、子 agent 恒不注入文件读写工具（忽略各 agent 自己的
     # `file_tools.enabled`），配置页也不再显示「开启文件读写功能」「使用主agent工作目录」
