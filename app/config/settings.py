@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 SETTINGS_FILE_NAME = "settings.json"
 # 长期记忆统一存放的 store 数据库默认名称。所有 multi-agent 共用这一份长期记忆，
@@ -249,15 +249,12 @@ class Settings(BaseModel):
     # 关闭后 PDF 只返回正文文本。影响图编译（file tools 闭包），默认开启。
     pdf_table_extraction: bool = True
     # 读取 .docx 时是否用 Word COM 取 Word 的真实分页，并给每页加
-    # 「page N / 总页数」页头。旧配置里的 file_tools_page_info 仍可读入本字段。
+    # 「page N / 总页数」页头。字段沿用旧名 file_tools_page_info（bool）。
     # 本次启动第一次读取 .docx 时才检查 Word COM：不可用则自动关闭并落盘；
     # 用户在菜单里手动开启时也会先检查。影响图编译（file tools 闭包），默认开启。
-    page_info_switch: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("page_info_switch", "file_tools_page_info"),
-    )
+    file_tools_page_info: bool = True
     # 本次程序运行是否已经确认过本机 Word COM 可用。每次启动时先重置为 False，
-    # 等到本次运行第一次读取 .docx 且 page_info_switch 为 True 时再实际检测；
+    # 等到本次运行第一次读取 .docx 且 file_tools_page_info 为 True 时再实际检测；
     # 检测到可用就置为 True（本次运行后续读取不再重复检测）。
     already_checked_doc_dom_on_this_startup: bool = False
     # 简化「文件读写功能」配置选项（进阶设置）。为 True 时回到老版本方式：

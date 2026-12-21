@@ -55,7 +55,7 @@ class LiteChatManager(ChatManager):
             search_memory_threshold=settings.search_memory_threshold,
             attach_memory_threshold=settings.attach_memory_threshold,
             pdf_table_extraction=settings.pdf_table_extraction,
-            page_info_switch=settings.page_info_switch,
+            file_tools_page_info=settings.file_tools_page_info,
             simplified_file_tools=settings.simplified_file_tools,
             settings_dir=str(self.config_store._dir),
             # 与普通版一致：编辑历史消息 / 删除全部历史这类纯本地操作不连接 MCP。

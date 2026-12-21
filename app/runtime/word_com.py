@@ -191,17 +191,17 @@ def reset_doc_dom_check_at_startup(config_dir) -> None:
 def should_use_page_info_for_docx_read(config_dir) -> bool:
     """本次运行首次读取 .docx 时按需检测 Word COM，返回本次是否按带页码方式转换。
 
-    - ``page_info_switch`` 为 False：直接返回 False，不探测 COM；
+    - ``file_tools_page_info`` 为 False：直接返回 False，不探测 COM；
     - 为 True 且本次启动已检测过（``already_checked_doc_dom_on_this_startup``）：
       直接返回 True，不再探测；
     - 为 True 但本次启动尚未检测：实际调用 ``word_com_available()``；可用则把
-      检测标记置 True 并落盘，不可用则把 ``page_info_switch`` 置 False 并落盘。
+      检测标记置 True 并落盘，不可用则把 ``file_tools_page_info`` 置 False 并落盘。
     """
     from app.config.settings import load_settings, save_settings
 
     with _DOC_DOM_CHECK_LOCK:
         settings = load_settings(config_dir)
-        if not settings.page_info_switch:
+        if not settings.file_tools_page_info:
             return False
         if settings.already_checked_doc_dom_on_this_startup:
             return True
@@ -212,7 +212,7 @@ def should_use_page_info_for_docx_read(config_dir) -> bool:
             except Exception:  # noqa: BLE001
                 logger.exception("保存本次启动已检测 Word COM 的标记失败")
             return True
-        settings.page_info_switch = False
+        settings.file_tools_page_info = False
         try:
             save_settings(config_dir, settings)
         except Exception:  # noqa: BLE001

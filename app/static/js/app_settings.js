@@ -674,7 +674,7 @@ async function openAdvancedSettings() {
       </div>
       <div class="switch-row">
         <span class="sw-label">📑 ${t("文件读写工具 带有页码信息")} <i class="info-icon">!<span class="tip">${t("开启后（默认），读取 .docx 时由 Microsoft Word 按真实排版分页，并在每页前输出一行「page N / 总页数」作为页码信息；生成的同名 .md 副本也会包含这些页头。仅支持 Microsoft Word（Office）且本机必须安装 Word；没有 Word COM 时该开关会自动关闭。关闭后按原方式转为 Markdown，不带页码。")}</span></i></span>
-        <label class="toggle"><input type="checkbox" id="adv_file_page_info" ${s.page_info_switch !== false ? "checked" : ""}><span class="track"></span></label>
+        <label class="toggle"><input type="checkbox" id="adv_file_page_info" ${s.file_tools_page_info !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
       <div class="switch-row">
         <span class="sw-label">📁 ${t("简化 文件读写功能 配置选项")} <i class="info-icon">!<span class="tip">${t("开启后回到老版本方式：主 agent 恒拥有文件读写工具、子 agent 恒没有；配置页不再显示「开启文件读写功能」「使用主agent工作目录」「子Agent工作目录」，主Agent工作目录始终可编辑。关闭后，主 / 子 agent 各自都能单独开启文件读写功能并设置自己的工作目录。")}</span></i></span>
@@ -832,7 +832,7 @@ async function openAdvancedSettings() {
         tool_result_expanded: mask.querySelector("#adv_tool_result").checked,
         show_sub_agent_tools: mask.querySelector("#adv_sub_tools").checked,
         pdf_table_extraction: mask.querySelector("#adv_pdf_tables").checked,
-        page_info_switch: mask.querySelector("#adv_file_page_info").checked,
+        file_tools_page_info: mask.querySelector("#adv_file_page_info").checked,
         simplified_file_tools: mask.querySelector("#adv_simplified_file_tools").checked,
         cross_agent_draft_flow: mask.querySelector("#adv_cross_draft").checked,
         browser_takeover_debug: mask.querySelector("#adv_browser_debug").checked,

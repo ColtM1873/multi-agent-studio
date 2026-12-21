@@ -162,13 +162,13 @@ def _get_markitdown():
 def _convert_to_markdown(
     path: str,
     pdf_table_extraction: bool = True,
-    page_info_switch: bool = False,
+    file_tools_page_info: bool = False,
 ) -> tuple[bool, str]:
     """把富格式文件转成 Markdown 文本。失败返回 (False, 原因)。
 
     - PDF：优先走「pdfminer 正文 + pdfplumber 基于框线表格」的自研路径；
       失败或结果为空时回退 MarkItDown。
-    - DOCX 且 page_info_switch=True：先用 Word COM 按真实排版逐页加书签，
+    - DOCX 且 file_tools_page_info=True：先用 Word COM 按真实排版逐页加书签，
       在转换前后把书签换成分页哨兵，给每页加上 "page N / 总页数" 页头；
       取不到页码时静默回退普通的 MarkItDown 转换（不注入任何页码信息）。
     - 其余格式：走 MarkItDown。
@@ -183,7 +183,7 @@ def _convert_to_markdown(
             return True, md_text
         return False, text_or_err or md_text
 
-    if os.path.splitext(path)[1].lower() == ".docx" and page_info_switch:
+    if os.path.splitext(path)[1].lower() == ".docx" and file_tools_page_info:
         paged = _convert_docx_with_word_pages(path)
         if paged is not None:
             return True, paged
@@ -197,7 +197,7 @@ def convert_file_to_markdown(path: str, pdf_table_extraction: bool = True) -> tu
     会话页「将本地PDF转换为md」按钮走这里：PDF 用 pdfminer 正文 + pdfplumber
     框线表格；其余格式用 MarkItDown。这里**不启用** file tools 的
     「文件读写工具 带有页码信息」（docx 的 Word COM 页码注入只在 `read_file`
-    带开关调用 `_convert_to_markdown(..., page_info_switch=True)` 时生效）。
+    带开关调用 `_convert_to_markdown(..., file_tools_page_info=True)` 时生效）。
     `pdf_table_extraction` 即进阶设置里的「📄 PDF 表格提取」。
     返回 (是否成功, Markdown 文本或失败原因)。
     """
@@ -1272,15 +1272,15 @@ def _paginate_lines(raw_lines: list[str], offset: Optional[int], limit: int) -> 
 def build_file_tools(
     root_dir: str,
     pdf_table_extraction: bool = True,
-    page_info_switch: bool = True,
+    file_tools_page_info: bool = True,
     settings_dir: str | None = None,
 ) -> list[BaseTool]:
     """构建绑定到指定 root_dir 的文件工具列表。
 
     pdf_table_extraction：读取 PDF 时是否用「基于框线」的表格提取并把表格嵌回正文。
-    page_info_switch：读取 .docx 时是否用 Word COM 取真实页码并输出
+    file_tools_page_info：读取 .docx 时是否用 Word COM 取真实页码并输出
         ``page N / 总页数`` 页头；取不到页码时静默回退为普通 Markdown。
-    settings_dir：全局设置（settings.json）所在目录。page_info_switch 为 True 时，
+    settings_dir：全局设置（settings.json）所在目录。file_tools_page_info 为 True 时，
         本次运行第一次读取 .docx 会在这里按需检测 Word COM，并把结果写回设置。
     """
     root_dir = root_dir or os.getcwd()
@@ -1352,10 +1352,10 @@ def build_file_tools(
         # 富格式：先转成 Markdown，再按行分页返回
         if _is_markitdown_ext(path):
             ext = os.path.splitext(path)[1].lower()
-            use_page_info = page_info_switch
-            if ext == ".docx" and page_info_switch:
+            use_page_info = file_tools_page_info
+            if ext == ".docx" and file_tools_page_info:
                 # 把 Word COM 检测推迟到本次启动第一次打开 .docx 时；检测结果会
-                # 写回 settings.json，page_info_switch 若被自动关闭则本次按无页码转换。
+                # 写回 settings.json，file_tools_page_info 若被自动关闭则本次按无页码转换。
                 from app.runtime.word_com import should_use_page_info_for_docx_read
 
                 use_page_info = should_use_page_info_for_docx_read(settings_dir)

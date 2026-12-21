@@ -653,7 +653,7 @@ async def build_world(
     search_memory_threshold: float = SEARCH_MEMORY_THRESHOLD,
     attach_memory_threshold: float = ATTACH_MEMORY_THRESHOLD,
     pdf_table_extraction: bool = True,
-    page_info_switch: bool = True,
+    file_tools_page_info: bool = True,
     simplified_file_tools: bool = False,
     settings_dir: str | None = None,
     mcp_tools_mode: str = "strict",
@@ -711,7 +711,7 @@ async def build_world(
         build_file_tools(
             main_root_dir,
             pdf_table_extraction,
-            page_info_switch,
+            file_tools_page_info,
             settings_dir=settings_dir,
         )
         if main_file_tools_on
@@ -735,7 +735,7 @@ async def build_world(
         return build_file_tools(
             root_dir,
             pdf_table_extraction,
-            page_info_switch,
+            file_tools_page_info,
             settings_dir=settings_dir,
         )
 
