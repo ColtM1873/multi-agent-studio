@@ -11,6 +11,7 @@ from langchain_core.messages import HumanMessage
 from app.config.store import ConfigStore
 from app.config.models import MultiAgentConfig
 from app.config.subagent_names import subagent_tool_display_names
+from app.runtime.build_diagnostics import MissingApiKeyError, find_missing_api_keys
 from app.runtime.graph_builder import build_world
 from app.runtime.persistence import build_persistence
 from app.runtime.streaming import has_unanswered_human_tail as run_graph_has_unanswered_human_tail
@@ -210,9 +211,17 @@ class ChatManager:
             if agent_id in self._runtimes:
                 return self._runtimes[agent_id]
             config = self.config_store.load(agent_id)
+            self._raise_if_missing_api_keys(config)
             runtime = await self._build_runtime(config)
             self._runtimes[agent_id] = runtime
             return runtime
+
+    @staticmethod
+    def _raise_if_missing_api_keys(config: MultiAgentConfig) -> None:
+        """放最前面：别让「忘了填 Key」先等完数据库 / embedding / MCP。"""
+        missing = find_missing_api_keys(config)
+        if missing:
+            raise MissingApiKeyError(config.name, missing)
 
     async def get_local_runtime(self, agent_id: str) -> AgentRuntime:
         """取「纯本地历史操作」用的运行时（编辑历史消息 / 删除全部历史）。
@@ -240,6 +249,7 @@ class ChatManager:
             if agent_id in self._local_runtimes:
                 return self._local_runtimes[agent_id]
             config = self.config_store.load(agent_id)
+            self._raise_if_missing_api_keys(config)
             runtime = await self._build_runtime(config, local_only=True)
             self._local_runtimes[agent_id] = runtime
             return runtime

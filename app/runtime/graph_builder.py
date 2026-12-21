@@ -14,6 +14,7 @@ from langchain_core.tools.structured import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph.state import CompiledStateGraph, StateGraph, START, END
 from langgraph.types import Command, RetryPolicy, interrupt
+from mcp.shared._httpx_utils import create_mcp_http_client
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
 from app.config.models import (
@@ -26,6 +27,13 @@ from app.config.models import (
 from app.config.subagent_names import (
     canonicalize_and_validate_subagent_names,
     subagent_tool_name,
+)
+from app.runtime.build_diagnostics import (
+    MCPConnectionError,
+    MissingApiKeyError,
+    describe_mcp_error,
+    diagnose_mcp_failure,
+    find_missing_api_keys,
 )
 from app.runtime.file_tools import build_file_tools
 from app.runtime.deepseek_reasoning_fix import apply_deepseek_reasoning_fix, is_deepseek_config
@@ -87,38 +95,58 @@ def make_sub_agent_tool(name: str, description: str) -> StructuredTool:
     )
 
 
-def describe_mcp_error(exc: BaseException) -> str:
-    """把 anyio TaskGroup 的 ExceptionGroup 剥到最内层，给出可读错误。"""
-    current: BaseException = exc
-    seen: set[int] = set()
-    while True:
-        seen.add(id(current))
-        subs = getattr(current, "exceptions", None)
-        if not subs:
-            break
-        nxt = next((s for s in subs if id(s) not in seen), None)
-        if nxt is None:
-            break
-        current = nxt
-    return f"{type(current).__name__}: {current}"
+def make_mcp_http_trace_client_factory(trace: dict[str, Any]):
+    """给 HTTP MCP 的 httpx client 记下最后一次响应状态。
+
+    MCP 适配器在部分失败（例如 HTTP 404）时只抛出 ``McpError: Session terminated``，
+    状态码会被 TaskGroup 吞掉。这里只记录状态码与 Content-Type（不存响应体、不动
+    请求/鉴权头），供失败诊断补充「到底是 404 还是 401 / 返回了 HTML」。
+    """
+
+    def factory(headers=None, timeout=None, auth=None):
+        client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+
+        async def _record_response(response) -> None:
+            trace["status"] = response.status_code
+            trace["content_type"] = response.headers.get("content-type", "")
+
+        client.event_hooks["response"].append(_record_response)
+        return client
+
+    return factory
 
 
 def build_mcp_client(servers: list[MCPServerConfig]) -> MultiServerMCPClient:
     config: dict[str, Any] = {}
+    http_traces: dict[str, dict[str, Any]] = {}
     for s in servers:
         if s.transport == "http":
-            entry: dict[str, Any] = {"transport": "http", "url": s.url}
+            trace: dict[str, Any] = {}
+            http_traces[s.name] = trace
+            entry: dict[str, Any] = {
+                "transport": "http",
+                "url": s.url,
+                "httpx_client_factory": make_mcp_http_trace_client_factory(trace),
+            }
             if s.headers:
                 entry["headers"] = s.headers
             config[s.name] = entry
         else:
-            entry = {"transport": "stdio", "command": s.command}
-            if s.args:
-                entry["args"] = s.args
+            # 适配器要求 stdio 连接必须带 args 键（空列表也是合法的）；
+            # 以前只在 s.args 非空时才传，导致「无参数」的 stdio MCP 必然报
+            # "'args' parameter is required for stdio connection"。
+            entry = {
+                "transport": "stdio",
+                "command": s.command,
+                "args": list(s.args or []),
+            }
             if s.env:
                 entry["env"] = s.env
             config[s.name] = entry
-    return MultiServerMCPClient(config)
+    client = MultiServerMCPClient(config)
+    # 失败时 build_sub_agent 从这里取「最后一次 HTTP 响应」做诊断（没有也能工作）。
+    client._studio_mcp_http_traces = http_traces
+    return client
 
 
 def _init_model(llm_provider_name: str, api_key: str, model_cfg: ModelConfig):
@@ -234,28 +262,36 @@ async def build_sub_agent(
     agent_system_prompt = spec.system_prompt
     llm_provider_name = spec.llm_provider_name
     model_api_key = spec.api_key
+    if not str(model_api_key or "").strip():
+        raise MissingApiKeyError("", [{"role": "sub", "name": sub_agent_name}])
     flush_threshold = spec.summary.flush_history_tokenwise
     reserve_rounds = spec.summary.reserve_message_round
     solid_cap = spec.summary.solid_summarize_tokenwise
 
 
     tools: list[Any] = []
-    failed: list[str] = []
-    error_details: list[str] = []
+    failures: list[dict[str, str]] = []
+    http_traces = getattr(tools_mcp_client, "_studio_mcp_http_traces", None) or {}
     # mcp_tools_mode="skip" 时连 get_tools 都不调用：不产生任何网络 / 子进程请求，
     # 断网也能把图建出来（MCP 客户端对象本身只是配置容器，不连接）。
     if mcp_tools_mode != "skip":
         for server in spec.mcp_servers:
+            trace = http_traces.get(server.name)
+            if isinstance(trace, dict):
+                # 只保留本次握手的响应（同一 client 复用时别让旧状态串进来）。
+                trace.clear()
             try:
                 tools.extend(await tools_mcp_client.get_tools(server_name=server.name))
             except Exception as e:  # noqa: BLE001
-                failed.append(f"{server.name} ({server.transport})")
-                error_details.append(f"{server.name}: {describe_mcp_error(e)}")
-        if failed:
-            raise RuntimeError(
-                f"子 agent [{sub_agent_name}] 的 MCP 服务器连接失败：[{', '.join(failed)}]，"
-                f"请确认这些服务已启动且鉴权配置正确。原始错误: {' | '.join(error_details)}"
-            )
+                failures.append(
+                    diagnose_mcp_failure(
+                        e,
+                        server,
+                        http_trace=trace,
+                    )
+                )
+        if failures:
+            raise MCPConnectionError(sub_agent_name, failures)
     # 程序自带的文件读写工具（已按该子 agent 的工作目录绑定好闭包），
     # 以及该子 agent 开启浏览器接管时附带的浏览器接管工具。
     # 放在 MCP 工具之后：同名时以程序自带工具为准。
@@ -669,6 +705,12 @@ async def build_world(
     mcp_tools_mode: 见 ``build_sub_agent``。``"skip"`` 时完全不连接 MCP、也不注入
     浏览器工具，只建「主图 + 子图」骨架——纯本地历史编辑 / 删除全部历史走这条路径。
     """
+    # 缺 API Key 在建图最开始就拦下：否则先连 MCP 会报成「MCP 连不上」，或者要等
+    # 走到 _init_model 才抛出一个看不出是主 / 子 Agent 的 provider 英文异常。
+    missing_api_keys = find_missing_api_keys(config)
+    if missing_api_keys:
+        raise MissingApiKeyError(config.name, missing_api_keys)
+
     # 工具定义、路由、主工具保留字都依赖同一组名称约束；运行时再兜底校验一次。
     canonicalize_and_validate_subagent_names(config)
     store_namespace = config.postgres.store_namespace

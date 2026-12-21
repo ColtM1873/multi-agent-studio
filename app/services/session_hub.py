@@ -22,6 +22,12 @@ from typing import Any
 
 from langgraph.runtime import RunControl
 
+from app.runtime.build_diagnostics import (
+    MCPConnectionError,
+    MissingApiKeyError,
+    format_mcp_connection_error,
+    format_missing_api_key_error,
+)
 from app.services import snapshot as snapshot_service
 from app.services.chat import (
     make_clean_all_input,
@@ -67,7 +73,43 @@ def _is_bad_request(e: BaseException) -> bool:
     return False
 
 
+def _describe_unexpected_build_error(e: Exception) -> str:
+    """给兜底提示补上可操作的错误原因，同时避免把 pydantic 的 input_value 原样贴给用户。"""
+    name = type(e).__name__
+    if "ValidationError" in name:
+        errors = getattr(e, "errors", None)
+        if callable(errors):
+            try:
+                items = errors()
+            except Exception:  # noqa: BLE001 - 取不到就退回原异常文本
+                items = None
+            if isinstance(items, list):
+                parts: list[str] = []
+                for item in items[:4]:
+                    if not isinstance(item, dict):
+                        continue
+                    loc = ".".join(
+                        str(part)
+                        for part in (item.get("loc") or ())
+                        if part != "__root__"
+                    )
+                    msg = str(item.get("msg") or "").strip()
+                    if msg:
+                        parts.append(f"{loc}：{msg}" if loc else msg)
+                if parts:
+                    return "配置校验失败：" + "；".join(parts)
+    detail = " ".join(str(e).split())
+    if len(detail) > 600:
+        detail = detail[:599].rstrip() + "…"
+    return f"{name}：{detail}" if detail else name
+
+
 def _format_build_error(e: Exception, *, local_only: bool = False) -> str:
+    if isinstance(e, MissingApiKeyError):
+        return format_missing_api_key_error(e)
+    if isinstance(e, MCPConnectionError):
+        return format_mcp_connection_error(e)
+
     text = str(e)
     lowered = text.lower()
     if "vector" in lowered and ("not available" in lowered or "extension" in lowered):
@@ -77,14 +119,24 @@ def _format_build_error(e: Exception, *, local_only: bool = False) -> str:
             "完成后重启本程序并重试。"
         )
     if ("mcp" in lowered and "连接失败" in lowered) or "mcp server" in lowered:
-        # 原始文案里已经带了「哪个子 agent 的哪个 MCP server」，直接透出最有用
-        # （见 graph_builder.build_sub_agent 抛出的 RuntimeError）。
+        # 兼容旧格式（非 MCPConnectionError 的字符串异常）：保留原来的
+        # 「哪个子 agent 的哪个 MCP server」以及「原始错误」的原因，不再截掉。
         head = text.split("，请确认")[0].strip()
-        return (
-            f"{head}。\n"
-            "请确认这些 MCP 服务已启动、网络可用、请求头（鉴权）填写正确后重试。\n"
-            "（历史消息的「编辑模式」与「删除全部历史」不需要 MCP，可以照常使用。）"
+        raw = ""
+        for marker in ("原始错误:", "原始错误："):
+            if marker in text:
+                raw = text.split(marker, 1)[1].strip()
+                break
+        lines = [f"{head}。"]
+        if raw:
+            lines.append(f"原始错误：{raw}")
+        lines.extend(
+            [
+                "请确认这些 MCP 服务已启动、网络可用、请求头（鉴权）填写正确后重试。",
+                "（历史消息的「编辑模式」与「删除全部历史」不需要 MCP，可以照常使用。）",
+            ]
         )
+        return "\n".join(lines)
     if any(
         k in lowered
         for k in (
@@ -117,11 +169,18 @@ def _format_build_error(e: Exception, *, local_only: bool = False) -> str:
     if local_only:
         # 走到这里说明连「不连 MCP 的本地运行时」都建不起来：历史编辑 / 删除依赖的
         # 只有本地数据库与磁盘，所以九成是数据库或 pgvector 的问题（上面已优先匹配）。
+        detail = _describe_unexpected_build_error(e)
         return (
             "历史消息的编辑 / 删除需要用到本地会话数据库，但这次没能初始化成功，操作没有执行。\n"
+            f"错误原因：{detail}\n"
             "请确认 PostgreSQL 服务仍在运行后重试；若持续出现，请查看服务端日志 logs/server.log。"
         )
-    return "无法初始化该会话的运行环境，请稍后重试；若持续出现，请查看服务端日志 logs/server.log。"
+    detail = _describe_unexpected_build_error(e)
+    return (
+        "无法初始化该会话的运行环境。\n"
+        f"错误原因：{detail}\n"
+        "请按上面的原因检查对应配置或依赖后重试；完整堆栈已写入服务端日志 logs/server.log。"
+    )
 
 
 # 运行期「连不上模型」类异常：模型 API 走 openai SDK，连不上时抛

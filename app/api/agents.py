@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config.edits import EditRuleViolation, apply_edits
-from app.config.models import MultiAgentConfig
+from app.config.models import MCPServerConfig, MultiAgentConfig
 from app.config.subagent_names import (
     SubagentNameError,
     canonicalize_and_validate_subagent_names,
@@ -31,7 +31,8 @@ from app.config.settings import (
     seed_global_summary,
 )
 from app.deps import chat_manager, config_store
-from app.runtime.graph_builder import describe_mcp_error
+from app.runtime.build_diagnostics import diagnose_mcp_failure
+from app.runtime.graph_builder import make_mcp_http_trace_client_factory
 from app.services import pg_databases
 from app.runtime.state_factory import (
     assign_extracted_summary_ai_msg_keys,
@@ -390,7 +391,13 @@ async def mcp_check(body: CheckMcpBody):
     # 而不是裸 HTTP GET——后者对 401/400 也会亮绿灯，无法反映鉴权/协议问题。
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
-    conn: dict[str, Any] = {"transport": "http", "url": body.url, "timeout": 10}
+    http_trace: dict[str, Any] = {}
+    conn: dict[str, Any] = {
+        "transport": "http",
+        "url": body.url,
+        "timeout": 10,
+        "httpx_client_factory": make_mcp_http_trace_client_factory(http_trace),
+    }
     if body.headers:
         conn["headers"] = body.headers
     try:
@@ -398,4 +405,14 @@ async def mcp_check(body: CheckMcpBody):
         tools = await client.get_tools()
         return {"ok": True, "error": "", "tools": [t.name for t in tools]}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": describe_mcp_error(e)}
+        server = MCPServerConfig(
+            name="mcp_check",
+            transport="http",
+            url=body.url,
+            headers=body.headers,
+        )
+        failure = diagnose_mcp_failure(e, server, http_trace=http_trace)
+        return {
+            "ok": False,
+            "error": f"{failure['reason']}\n原始错误：{failure['raw']}",
+        }
