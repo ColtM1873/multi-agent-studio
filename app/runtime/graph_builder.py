@@ -653,8 +653,9 @@ async def build_world(
     search_memory_threshold: float = SEARCH_MEMORY_THRESHOLD,
     attach_memory_threshold: float = ATTACH_MEMORY_THRESHOLD,
     pdf_table_extraction: bool = True,
-    file_tools_page_info: bool = True,
+    page_info_switch: bool = True,
     simplified_file_tools: bool = False,
+    settings_dir: str | None = None,
     mcp_tools_mode: str = "strict",
 ) -> CompiledStateGraph:
     """构建 Supervisor-Worker 主图（等价于原来的 TheWorld）。
@@ -707,7 +708,12 @@ async def build_world(
     main_root_dir = (main_file_tools.root_dir or "").strip()
 
     pass_in_tools = (
-        build_file_tools(main_root_dir, pdf_table_extraction, file_tools_page_info)
+        build_file_tools(
+            main_root_dir,
+            pdf_table_extraction,
+            page_info_switch,
+            settings_dir=settings_dir,
+        )
         if main_file_tools_on
         else []
     )
@@ -726,7 +732,12 @@ async def build_world(
         root_dir = (sub_file_tools.root_dir or "").strip()
         if sub_file_tools.use_main_root and main_file_tools_on and main_root_dir:
             root_dir = main_root_dir
-        return build_file_tools(root_dir, pdf_table_extraction, file_tools_page_info)
+        return build_file_tools(
+            root_dir,
+            pdf_table_extraction,
+            page_info_switch,
+            settings_dir=settings_dir,
+        )
 
     sub_agent_specs_list = config.sub_agents
     num_of_sub_agents = len(sub_agent_specs_list)

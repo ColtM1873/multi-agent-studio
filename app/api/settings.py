@@ -98,7 +98,7 @@ def get_browser_timing():
 @router.put("/settings")
 async def put_settings(body: Settings):
     old = load_settings(config_store._dir)
-    if body.file_tools_page_info and not old.file_tools_page_info:
+    if body.page_info_switch and not old.page_info_switch:
         # 前端点开关时已检查过一次；这里兜底防止绕过前端/并发写入把开关留下 True。
         from app.runtime.word_com import word_com_available
 
@@ -107,6 +107,15 @@ async def put_settings(body: Settings):
                 status_code=400,
                 detail="未检测到 Microsoft Word（Office），无法启用「文件读写工具 带有页码信息」。",
             )
+        # 刚刚已实际确认 Word COM 可用，本次启动的“已检测”标记直接置真。
+        body.already_checked_doc_dom_on_this_startup = True
+    elif not body.page_info_switch:
+        body.already_checked_doc_dom_on_this_startup = False
+    else:
+        # 该字段只反映本次启动的按需检测结果，不能被前端/旧快照里的值覆盖。
+        body.already_checked_doc_dom_on_this_startup = (
+            old.already_checked_doc_dom_on_this_startup
+        )
     old_store_db = old.effective_store_database()
     try:
         new_store_db = pg_databases.validate_store_database_name(body.global_store_database)
@@ -164,7 +173,7 @@ async def put_settings(body: Settings):
         or old.search_memory_threshold != body.search_memory_threshold
         or old.attach_memory_threshold != body.attach_memory_threshold
         or old.pdf_table_extraction != body.pdf_table_extraction
-        or old.file_tools_page_info != body.file_tools_page_info
+        or old.page_info_switch != body.page_info_switch
         or old.simplified_file_tools != body.simplified_file_tools
         or old.browser_interactive_merge != body.browser_interactive_merge  # BID084
         or old.browser_interactive_merge_separator != body.browser_interactive_merge_separator  # BID084

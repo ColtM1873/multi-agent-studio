@@ -130,14 +130,14 @@ def _autostart_pg_services() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # 「文件读写工具 带有页码信息」依赖 Microsoft Word COM。开关关闭时这里只读 JSON
-    # 字段、完全不检查（启动无开销）；开关开启时才实际探测 Word，不可用就自动关闭并落盘。
+    # 每次启动只重置本次运行的 Word COM 检测标记，绝不在启动时探测 Word；实际检测
+    # 推迟到本次运行第一次读取 .docx 时按需进行（见 app/runtime/word_com.py）。
     try:
-        from app.runtime.word_com import ensure_word_com_setting_at_startup
+        from app.runtime.word_com import reset_doc_dom_check_at_startup
 
-        ensure_word_com_setting_at_startup(config_store._dir)
+        reset_doc_dom_check_at_startup(config_store._dir)
     except Exception:  # noqa: BLE001
-        logger.exception("检查 Word COM 分页设置失败")
+        logger.exception("重置本次启动的 Word COM 检测标记失败")
     # 统一 store 数据库：检测旧版「每个 agent 一个 store 库」的配置，记录迁移源，
     # 并把 agent 配置切到全局 store 库（默认 Long_Term_Memory）。旧库数据保留待迁移。
     try:

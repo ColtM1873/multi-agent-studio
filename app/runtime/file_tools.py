@@ -32,7 +32,8 @@
     - **DOCX 页码（进阶设置「文件读写工具 带有页码信息」，默认开启）**：仅当本机
       Microsoft Word COM 可用时，用 Word 按真实排版逐页加书签、再经 MarkItDown 转出
       Markdown，每页前插入一行 `page N / 总页数`；取不到页码时静默回退普通 MarkItDown
-      转换（不注入任何说明）。启动时若 Word COM 不可用会自动关闭该设置。
+      转换（不注入任何说明）。本次启动第一次读取 .docx 时才检测 Word COM；
+      不可用会自动关闭该设置并落盘，之后直接按无页码方式转换。
     - **其余格式**：用 MarkItDown 转 Markdown。
   - **转换副本落盘**：读取**专有格式**（`_PROPRIETARY_DOC_EXTENSIONS`）时，会把完整转换结果
     **落成相同目录下的同名 `.md` 副本**（如 `the-new-SOTA-paper.pdf` → `the-new-SOTA-paper.md`；
@@ -58,6 +59,7 @@ import re
 import shutil
 import threading
 import zipfile
+from pathlib import Path
 from typing import Annotated, Callable, Iterator, Optional
 
 from langchain_core.tools import tool as langchain_tool
@@ -160,13 +162,13 @@ def _get_markitdown():
 def _convert_to_markdown(
     path: str,
     pdf_table_extraction: bool = True,
-    file_tools_page_info: bool = False,
+    page_info_switch: bool = False,
 ) -> tuple[bool, str]:
     """把富格式文件转成 Markdown 文本。失败返回 (False, 原因)。
 
     - PDF：优先走「pdfminer 正文 + pdfplumber 基于框线表格」的自研路径；
       失败或结果为空时回退 MarkItDown。
-    - DOCX 且 file_tools_page_info=True：先用 Word COM 按真实排版逐页加书签，
+    - DOCX 且 page_info_switch=True：先用 Word COM 按真实排版逐页加书签，
       在转换前后把书签换成分页哨兵，给每页加上 "page N / 总页数" 页头；
       取不到页码时静默回退普通的 MarkItDown 转换（不注入任何页码信息）。
     - 其余格式：走 MarkItDown。
@@ -181,7 +183,7 @@ def _convert_to_markdown(
             return True, md_text
         return False, text_or_err or md_text
 
-    if os.path.splitext(path)[1].lower() == ".docx" and file_tools_page_info:
+    if os.path.splitext(path)[1].lower() == ".docx" and page_info_switch:
         paged = _convert_docx_with_word_pages(path)
         if paged is not None:
             return True, paged
@@ -195,7 +197,7 @@ def convert_file_to_markdown(path: str, pdf_table_extraction: bool = True) -> tu
     会话页「将本地PDF转换为md」按钮走这里：PDF 用 pdfminer 正文 + pdfplumber
     框线表格；其余格式用 MarkItDown。这里**不启用** file tools 的
     「文件读写工具 带有页码信息」（docx 的 Word COM 页码注入只在 `read_file`
-    带开关调用 `_convert_to_markdown(..., file_tools_page_info=True)` 时生效）。
+    带开关调用 `_convert_to_markdown(..., page_info_switch=True)` 时生效）。
     `pdf_table_extraction` 即进阶设置里的「📄 PDF 表格提取」。
     返回 (是否成功, Markdown 文本或失败原因)。
     """
@@ -1270,15 +1272,22 @@ def _paginate_lines(raw_lines: list[str], offset: Optional[int], limit: int) -> 
 def build_file_tools(
     root_dir: str,
     pdf_table_extraction: bool = True,
-    file_tools_page_info: bool = True,
+    page_info_switch: bool = True,
+    settings_dir: str | None = None,
 ) -> list[BaseTool]:
     """构建绑定到指定 root_dir 的文件工具列表。
 
     pdf_table_extraction：读取 PDF 时是否用「基于框线」的表格提取并把表格嵌回正文。
-    file_tools_page_info：读取 .docx 时是否用 Word COM 取真实页码并输出
+    page_info_switch：读取 .docx 时是否用 Word COM 取真实页码并输出
         ``page N / 总页数`` 页头；取不到页码时静默回退为普通 Markdown。
+    settings_dir：全局设置（settings.json）所在目录。page_info_switch 为 True 时，
+        本次运行第一次读取 .docx 会在这里按需检测 Word COM，并把结果写回设置。
     """
     root_dir = root_dir or os.getcwd()
+    if settings_dir is None:
+        from app.config.store import config_dir
+
+        settings_dir = str(config_dir(Path(__file__).resolve().parents[2]))
 
     @langchain_tool
     def read_file(
@@ -1342,13 +1351,20 @@ def build_file_tools(
 
         # 富格式：先转成 Markdown，再按行分页返回
         if _is_markitdown_ext(path):
+            ext = os.path.splitext(path)[1].lower()
+            use_page_info = page_info_switch
+            if ext == ".docx" and page_info_switch:
+                # 把 Word COM 检测推迟到本次启动第一次打开 .docx 时；检测结果会
+                # 写回 settings.json，page_info_switch 若被自动关闭则本次按无页码转换。
+                from app.runtime.word_com import should_use_page_info_for_docx_read
+
+                use_page_info = should_use_page_info_for_docx_read(settings_dir)
             ok, text_or_err = _convert_to_markdown(
-                path, pdf_table_extraction, file_tools_page_info
+                path, pdf_table_extraction, use_page_info
             )
             if not ok:
                 return f"Error: {text_or_err}"
             markdown = text_or_err
-            ext = os.path.splitext(path)[1].lower()
 
             header = (
                 f"<path>{path}</path>\n<type>file</type>\n<source_format>{ext}</source_format>\n<converted>true</converted>"

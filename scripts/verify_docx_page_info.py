@@ -2,7 +2,9 @@
 
 覆盖：
 - 纯逻辑：页头格式、表格在页边界处拆表并补回表头、异常 token 回退；
-- 启动自检：开关关闭时不探测 Word；开启但无 Word COM 时自动关闭并落盘；
+- 启动重置：每次启动只把本次检测标记置 False，不做任何 COM 探测；
+- 首次读 .docx 才按需检测：开关关 / 已检测 / 未检测（有、无 Word）四种分支；
+- 通过 build_file_tools 的 read_file 验证：非 .docx 不触发，首次 .docx 只探测一次；
 - 回退：Word COM / 书签 / 哨兵任一环节拿不到页码时不注入任何页码信息；
 - 真实 Word COM（本机装有 Word 时）：普通多页段落、跨页表格、末尾空页、
   read_file 返回与同名 .md 副本完全一致（去掉读取时的行号前缀后）。
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import shutil
 import sys
@@ -64,37 +67,127 @@ def check_pure_markdown():
 
 def check_settings_defaults():
     s = Settings()
-    assert s.file_tools_page_info is True
+    assert s.page_info_switch is True
+    assert s.already_checked_doc_dom_on_this_startup is False
+    assert "page_info_switch" in s.model_dump()
+    assert "file_tools_page_info" not in s.model_dump()
     old = Settings.model_validate_json('{"export_html": false}')
-    assert old.file_tools_page_info is True
-    print("[2] Settings 默认开启 / 旧配置兼容 OK")
+    assert old.page_info_switch is True
+    assert old.already_checked_doc_dom_on_this_startup is False
+    legacy = Settings.model_validate_json('{"file_tools_page_info": false}')
+    assert legacy.page_info_switch is False
+    legacy_json = legacy.model_dump()
+    assert "page_info_switch" in legacy_json and "file_tools_page_info" not in legacy_json
+    print("[2] Settings 默认开启 / 旧 file_tools_page_info 兼容 / 新字段默认 False OK")
 
 
-def check_startup_settings():
+def check_startup_reset_and_lazy_detection():
     original = word_com.word_com_available
     try:
         with tempfile.TemporaryDirectory(prefix="studio_page_settings_") as d:
             calls: list[int] = []
-            word_com.word_com_available = lambda: (calls.append(1), False)[1]
-            save_settings(d, Settings(file_tools_page_info=True))
-            assert word_com.ensure_word_com_setting_at_startup(d) is False
-            assert calls == [1], calls
-            assert load_settings(d).file_tools_page_info is False
-
-            # 已经关闭时完全不检查 Word COM。
-            calls.clear()
-            assert word_com.ensure_word_com_setting_at_startup(d) is False
-            assert calls == [], calls
-
-            # 开启且 Word 可用 → 保持开启。
-            save_settings(d, Settings(file_tools_page_info=True))
             word_com.word_com_available = lambda: (calls.append(1), True)[1]
-            assert word_com.ensure_word_com_setting_at_startup(d) is True
+
+            # 启动只把本次检测标记重置为 False 并写进 JSON，不调用 Word COM。
+            save_settings(
+                d,
+                Settings(
+                    page_info_switch=True,
+                    already_checked_doc_dom_on_this_startup=True,
+                ),
+            )
+            assert word_com.reset_doc_dom_check_at_startup(d) is None
+            assert calls == [], calls
+            raw = json.loads((Path(d) / "settings.json").read_text(encoding="utf-8"))
+            assert raw["already_checked_doc_dom_on_this_startup"] is False
+            assert raw["page_info_switch"] is True
+            assert load_settings(d).already_checked_doc_dom_on_this_startup is False
+
+            # page_info_switch=False：不管检测标记是什么，直接无页码、零探测。
+            for checked in (False, True):
+                save_settings(
+                    d,
+                    Settings(
+                        page_info_switch=False,
+                        already_checked_doc_dom_on_this_startup=checked,
+                    ),
+                )
+                calls.clear()
+                assert word_com.should_use_page_info_for_docx_read(d) is False
+                assert calls == [], calls
+
+            # True + 未检测 + 无 Word：探测一次，把开关关掉并落盘；后续读取不再探测。
+            save_settings(
+                d,
+                Settings(
+                    page_info_switch=True,
+                    already_checked_doc_dom_on_this_startup=False,
+                ),
+            )
+            calls.clear()
+            word_com.word_com_available = lambda: (calls.append(1), False)[1]
+            assert word_com.should_use_page_info_for_docx_read(d) is False
             assert calls == [1], calls
-            assert load_settings(d).file_tools_page_info is True
+            after_fail = load_settings(d)
+            assert after_fail.page_info_switch is False
+            assert after_fail.already_checked_doc_dom_on_this_startup is False
+            assert word_com.should_use_page_info_for_docx_read(d) is False
+            assert calls == [1], calls
+
+            # True + 未检测 + 有 Word：探测一次，置标记 True；后续读取直接带页码、不再探测。
+            save_settings(
+                d,
+                Settings(
+                    page_info_switch=True,
+                    already_checked_doc_dom_on_this_startup=False,
+                ),
+            )
+            calls.clear()
+            word_com.word_com_available = lambda: (calls.append(1), True)[1]
+            assert word_com.should_use_page_info_for_docx_read(d) is True
+            assert calls == [1], calls
+            after_ok = load_settings(d)
+            assert after_ok.page_info_switch is True
+            assert after_ok.already_checked_doc_dom_on_this_startup is True
+            # 标记为 True 后即使可用性此时返回 False，也直接按“已检测过”处理。
+            word_com.word_com_available = lambda: (calls.append(1), False)[1]
+            assert word_com.should_use_page_info_for_docx_read(d) is True
+            assert calls == [1], calls
+
+            # 下一次程序启动：重置标记，本次运行第一次读 .docx 时会再次检测。
+            word_com.reset_doc_dom_check_at_startup(d)
+            assert load_settings(d).already_checked_doc_dom_on_this_startup is False
+            word_com.word_com_available = lambda: (calls.append(1), True)[1]
+            assert word_com.should_use_page_info_for_docx_read(d) is True
+            assert calls == [1, 1], calls
+
+            # 并发首次读取：只允许一个线程真正探测、写回，其余线程复用结果。
+            from concurrent.futures import ThreadPoolExecutor
+            import time
+
+            save_settings(
+                d,
+                Settings(
+                    page_info_switch=True,
+                    already_checked_doc_dom_on_this_startup=False,
+                ),
+            )
+            calls.clear()
+            def slow_available():
+                calls.append(1)
+                time.sleep(0.03)
+                return True
+
+            word_com.word_com_available = slow_available
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(
+                    pool.map(lambda _: word_com.should_use_page_info_for_docx_read(d), range(4))
+                )
+            assert results == [True] * 4, results
+            assert calls == [1], calls
     finally:
         word_com.word_com_available = original
-    print("[3] 启动自检只在开关开启时检查、无 COM 自动关闭并落盘 OK")
+    print("[3] 启动只重置标记；首次读 .docx 才按需检测（无 COM 自动关闭、并发只探测一次） OK")
 
 
 def check_api_guard():
@@ -107,21 +200,136 @@ def check_api_guard():
 
     original_store = settings_api.config_store
     original_available = word_com.word_com_available
+    original_apply_stop_ball = settings_api._apply_stop_ball_visibility
+    original_invalidate_all = settings_api.chat_manager.invalidate_all
+
+    async def _noop_invalidate_all(*_args, **_kwargs):
+        return None
+
     try:
         with tempfile.TemporaryDirectory(prefix="studio_page_api_") as d:
-            save_settings(d, Settings(file_tools_page_info=False))
             settings_api.config_store = SimpleNamespace(_dir=d)
+            settings_api._apply_stop_ball_visibility = lambda _show: None
+            settings_api.chat_manager.invalidate_all = _noop_invalidate_all
+
+            save_settings(d, Settings(page_info_switch=False))
             word_com.word_com_available = lambda: False
             try:
-                asyncio.run(settings_api.put_settings(Settings(file_tools_page_info=True)))
+                asyncio.run(settings_api.put_settings(Settings(page_info_switch=True)))
                 raise AssertionError("无 Word COM 时不应允许把开关保存为开启")
             except HTTPException as exc:
                 assert exc.status_code == 400 and "Microsoft Word" in str(exc.detail), exc
-            assert load_settings(d).file_tools_page_info is False
+            failed = load_settings(d)
+            assert failed.page_info_switch is False
+            assert failed.already_checked_doc_dom_on_this_startup is False
+
+            # 成功「关 → 开」：刚刚已经实际确认过 Word COM，本次启动的检测标记置 True。
+            calls: list[int] = []
+            word_com.word_com_available = lambda: (calls.append(1), True)[1]
+            saved = asyncio.run(settings_api.put_settings(Settings(page_info_switch=True)))
+            assert saved["page_info_switch"] is True
+            assert saved["already_checked_doc_dom_on_this_startup"] is True
+            after_on = load_settings(d)
+            assert after_on.page_info_switch is True
+            assert after_on.already_checked_doc_dom_on_this_startup is True
+            assert calls == [1], calls
+
+            # 模拟前端拿着旧快照（标记 False）保存其他设置：不能把本次已检测标记覆盖回 False。
+            saved2 = asyncio.run(
+                settings_api.put_settings(
+                    Settings(
+                        page_info_switch=True,
+                        already_checked_doc_dom_on_this_startup=False,
+                        export_html=False,
+                    )
+                )
+            )
+            assert saved2["already_checked_doc_dom_on_this_startup"] is True
+            assert load_settings(d).already_checked_doc_dom_on_this_startup is True
+            assert calls == [1], calls
+
+            # 关闭页码开关同时清掉本次检测标记（本次启动的检测结果不再适用）。
+            saved3 = asyncio.run(settings_api.put_settings(Settings(page_info_switch=False)))
+            assert saved3["already_checked_doc_dom_on_this_startup"] is False
+            after_off = load_settings(d)
+            assert after_off.page_info_switch is False
+            assert after_off.already_checked_doc_dom_on_this_startup is False
     finally:
         settings_api.config_store = original_store
         word_com.word_com_available = original_available
-    print("[3.1] PUT /api/settings 兜底拒绝无 Word COM 的「关 → 开」 OK")
+        settings_api._apply_stop_ball_visibility = original_apply_stop_ball
+        settings_api.chat_manager.invalidate_all = original_invalidate_all
+    print("[3.1] PUT /api/settings 兜底拒绝无 Word COM 的「关 → 开」；成功开启置已检测标记、旧快照不覆盖 OK")
+
+
+def check_lazy_detection_through_read_file():
+    """通过 build_file_tools().read_file() 验证：非 .docx 不触发，首次 .docx 才检测。"""
+    original_available = word_com.word_com_available
+    original_build = word_com.build_bookmarked_docx
+    original_markitdown = file_tools._convert_with_markitdown
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio_page_read_gate_") as d:
+            work = Path(d)
+            settings_dir = work / "configs"
+            settings_dir.mkdir()
+            root = work / "root"
+            root.mkdir()
+            (root / "note.txt").write_text("hello world", encoding="utf-8")
+            (root / "sample.docx").write_bytes(b"placeholder")
+
+            calls: list[int] = []
+            word_com.word_com_available = lambda: (calls.append(1), True)[1]
+            word_com.build_bookmarked_docx = lambda _path: None
+            file_tools._convert_with_markitdown = lambda _path: (True, "plain markdown")
+            save_settings(
+                settings_dir,
+                Settings(
+                    page_info_switch=True,
+                    already_checked_doc_dom_on_this_startup=False,
+                ),
+            )
+            tools = {
+                t.name: t
+                for t in file_tools.build_file_tools(
+                    str(root), True, True, str(settings_dir)
+                )
+            }
+            read_file = tools["read_file"]
+
+            # 普通文本文件不触发 Word COM 检测，检测标记保持 False。
+            out_txt = read_file.invoke({"file_path": "note.txt"})
+            assert "hello world" in out_txt and calls == [], (out_txt[:200], calls)
+            untouched = load_settings(settings_dir)
+            assert untouched.already_checked_doc_dom_on_this_startup is False
+            assert untouched.page_info_switch is True
+
+            # 第一次读 .docx：实际探测一次，有 Word → 本次运行后续 .docx 不再探测。
+            read_file.invoke({"file_path": "sample.docx"})
+            assert calls == [1], calls
+            checked = load_settings(settings_dir)
+            assert checked.already_checked_doc_dom_on_this_startup is True
+            assert checked.page_info_switch is True
+            read_file.invoke({"file_path": "sample.docx"})
+            assert calls == [1], calls
+
+            # 模拟下一次程序启动（只重置标记），并令 Word COM 不可用：
+            # 第一次读 .docx 探测一次 → page_info_switch 自动关闭并落盘；
+            # 即使旧 runtime 闭包里 page_info_switch 仍为 True，也不再探测、不再输出页码。
+            word_com.reset_doc_dom_check_at_startup(settings_dir)
+            word_com.word_com_available = lambda: (calls.append(1), False)[1]
+            out_off = read_file.invoke({"file_path": "sample.docx"})
+            assert calls == [1, 1], calls
+            off = load_settings(settings_dir)
+            assert off.page_info_switch is False
+            assert off.already_checked_doc_dom_on_this_startup is False
+            assert "page 1 /" not in out_off and "<content>" in out_off, out_off[:300]
+            read_file.invoke({"file_path": "sample.docx"})
+            assert calls == [1, 1], calls
+    finally:
+        word_com.word_com_available = original_available
+        word_com.build_bookmarked_docx = original_build
+        file_tools._convert_with_markitdown = original_markitdown
+    print("[3.2] read_file 仅在首次 .docx 触发检测；无 Word 自动关开关且旧闭包不再输出页码 OK")
 
 
 def _make_word_docs(work: Path) -> tuple[Path, Path]:
@@ -211,8 +419,35 @@ def check_real_word():
         root = work / "root"
         root.mkdir()
         shutil.copy2(p_table, root / "long_table.docx")
-        tools = {t.name: t for t in file_tools.build_file_tools(str(root), True, True)}
-        out = tools["read_file"].invoke({"file_path": "long_table.docx"})
+        settings_dir = work / "settings"
+        save_settings(
+            settings_dir,
+            Settings(
+                page_info_switch=True,
+                already_checked_doc_dom_on_this_startup=False,
+            ),
+        )
+        real_available = word_com.word_com_available
+        probe_calls: list[int] = []
+
+        def counting_available():
+            probe_calls.append(1)
+            return real_available()
+
+        word_com.word_com_available = counting_available
+        try:
+            tools = {
+                t.name: t
+                for t in file_tools.build_file_tools(
+                    str(root), True, True, settings_dir=str(settings_dir)
+                )
+            }
+            out = tools["read_file"].invoke({"file_path": "long_table.docx"})
+        finally:
+            word_com.word_com_available = real_available
+        # 首次 .docx 的按需检测只做一次；有 Word → 本次启动检测标记置 True。
+        assert probe_calls == [1], probe_calls
+        assert load_settings(settings_dir).already_checked_doc_dom_on_this_startup is True
         assert "<converted>true</converted>" in out and "<md_copy>" in out, out[:300]
         md_path = root / "long_table.md"
         assert md_path.exists()
@@ -248,8 +483,9 @@ def check_real_word():
 def main():
     check_pure_markdown()
     check_settings_defaults()
-    check_startup_settings()
+    check_startup_reset_and_lazy_detection()
     check_api_guard()
+    check_lazy_detection_through_read_file()
     check_real_word()
     print("ALL OK")
 
