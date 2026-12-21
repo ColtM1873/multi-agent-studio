@@ -43,8 +43,8 @@ async function renderAgents() {
       </div>
     </div>`;
 
-  $("#newBtn").onclick = () => { S.editingDefault = false; S.agentId = null; S.view = "editor"; render(); };
-  $("#editDefaultBtn").onclick = () => { S.editingDefault = true; S.agentId = null; S.view = "editor"; render(); };
+  $("#newBtn").onclick = () => { S.editingDefault = false; S.agentId = null; S.editorReadOnly = false; S.view = "editor"; render(); };
+  $("#editDefaultBtn").onclick = () => { S.editingDefault = true; S.agentId = null; S.editorReadOnly = false; S.view = "editor"; render(); };
   $("#editSensitiveBtn").onclick = () => openSensitiveForm();
   // 「导入会话」：与「导出会话」共用同一个总开关（关闭时隐藏按钮，后端也会拒绝）
   const importSessionBtn = $("#importSessionBtn");
@@ -91,7 +91,7 @@ async function renderAgents() {
 
     if (!agents.length) {
       $("#agentGrid").innerHTML = `<div class="empty"><div class="big">📦</div>${t("还没有任何 multi-agent 配置")}<br/><br/><button class="btn primary" id="newBtn2">+ ${t("新建 multi-agent")}</button></div>`;
-      const n = $("#newBtn2"); if (n) n.onclick = () => { S.editingDefault = false; S.agentId = null; S.view = "editor"; render(); };
+      const n = $("#newBtn2"); if (n) n.onclick = () => { S.editingDefault = false; S.agentId = null; S.editorReadOnly = false; S.view = "editor"; render(); };
       return;
     }
 
@@ -105,7 +105,11 @@ async function renderAgents() {
       const state = agentSessionState(a.agent_id);
       const locked = !!state;
       const lockAttr = locked
-        ? ` disabled title="${esc(t("该 multi-agent 还有进行中或待验收的会话，暂时不能编辑、隐藏或删除"))}"`
+        ? ` disabled title="${esc(t("该 multi-agent 还有进行中或待验收的会话，暂时不能隐藏或删除"))}"`
+        : "";
+      // 「编辑」在锁定时保持置灰外观，但依然可点：进入只读模式查看配置。
+      const editLockAttr = locked
+        ? ` aria-disabled="true" title="${esc(t("该 multi-agent 还有进行中或待验收的会话，点击以只读方式查看"))}"`
         : "";
       const subLine = a.sub_agents.length
         ? `${t("子 agent")}：${a.sub_agents.length} ${t("个")}（${a.sub_agents.map(s => esc(s.name)).join(t("、"))}）<br/>`
@@ -120,7 +124,7 @@ async function renderAgents() {
           ${subLine}${t("主模型")}：<code>${esc(a.main_agent.llm_provider_name)}</code>
         </div>
         <div class="actions">
-          <button class="btn card-btn card-btn-edit small" data-act="edit"${lockAttr}>${t("编辑")}</button>
+          <button class="btn card-btn card-btn-edit small${locked ? " is-locked" : ""}" data-act="edit"${editLockAttr}>${t("编辑")}</button>
           <button class="btn card-btn card-btn-default small" data-act="default">${t("设为默认")}</button>
           <button class="btn card-btn card-btn-hide small" data-act="hide"${lockAttr}>${hidden ? t("取消隐藏") : t("隐藏")}</button>
           <button class="btn card-btn card-btn-danger small" data-act="del"${lockAttr}>${t("删除")}</button>
@@ -136,7 +140,13 @@ async function renderAgents() {
         btn.onclick = (e) => {
           e.stopPropagation();
           const act = btn.dataset.act;
-          if (act === "edit") { S.editingDefault = false; S.agentId = id; S.view = "editor"; render(); }
+          if (act === "edit") {
+            S.editingDefault = false;
+            S.agentId = id;
+            S.editorReadOnly = !!agentSessionState(id);
+            S.view = "editor";
+            render();
+          }
           else if (act === "default") setDefault(id);
           else if (act === "hide") {
             if (hiddenSet.has(id)) hiddenSet.delete(id);

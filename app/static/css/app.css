@@ -129,7 +129,11 @@ html[data-card-ribbon="0"] .agent-ribbons { display: none; }
 .agent-card .hidden-tag { background: var(--card-code-bg, #f1f5f9); color: var(--card-meta, var(--text-muted)); }
 .agent-card-state { margin: 2px 0 8px; }
 .agent-card-state:empty { display: none; }
-.agent-card .actions .card-btn:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(1); }
+.agent-card .actions .card-btn:disabled,
+.agent-card .actions .card-btn.is-locked { opacity: .45; cursor: not-allowed; filter: grayscale(1); }
+/* 锁定卡片的「编辑」按钮保持置灰外观，但仍可点击进入只读查看。 */
+.agent-card .actions .card-btn-edit.is-locked { cursor: pointer; }
+.agent-card .actions .card-btn-edit.is-locked:hover { filter: grayscale(1) brightness(.96); }
 .agent-card .actions { margin-top: auto; padding-top: 14px; display: flex; gap: 8px; }
 .card-btn { color: var(--c); border-color: var(--c); background: var(--surface); }
 .card-btn:hover { border-color: var(--c); filter: brightness(.96); }
@@ -196,6 +200,13 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 .field textarea { resize: vertical; min-height: 110px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; }
 .field input:disabled, .field textarea:disabled { background: #f3f4f6; color: var(--text-muted); cursor: not-allowed; }
 .field input[readonly], .field textarea[readonly] { background: #f3f4f6; color: var(--text-muted); cursor: text; }
+/* ── 只读模式（进行中/待验收 multi-agent 的配置查看） ── */
+.readonly-mode-tag { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--text-muted); vertical-align: middle; }
+.editor-readonly .field select:disabled { background: #f3f4f6; color: var(--text-muted); cursor: not-allowed; }
+.editor-readonly .mini-sw, .editor-readonly .mini-sw input { cursor: not-allowed; }
+.editor-readonly .mini-sw .mini-sw-dot { opacity: .55; }
+.editor-readonly .exp-tri, .editor-readonly .dot { cursor: default; opacity: .4; pointer-events: none; }
+.editor-readonly .db-help summary { cursor: default; pointer-events: none; }
 /* 固定高度：同一行的首列字段无论有没有提示文案，都占同样的高度，输入框始终齐平 */
 .lock-hint { display: block; min-height: 17px; line-height: 17px; font-size: 12px; color: var(--text-muted); }
 .field .hint { font-size: 12px; color: var(--text-muted); }

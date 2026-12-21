@@ -6,7 +6,7 @@
 "use strict";
 
 /* ================= 状态 ================= */
-const S = { view: "agents", agentId: null, agentName: null, threadId: null, snapshotId: null, snapshotFromDeleted: false, editingDefault: false };
+const S = { view: "agents", agentId: null, agentName: null, threadId: null, snapshotId: null, snapshotFromDeleted: false, editingDefault: false, editorReadOnly: false };
 const app = $("#app");
 let ws = null;
 let isRunning = false;

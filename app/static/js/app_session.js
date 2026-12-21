@@ -119,9 +119,22 @@ function syncAgentCardStates() {
     if (holder) holder.innerHTML = runStateTagHtml(state, t("该 multi-agent 有会话正在进行"));
     const locked = !!state;
     $$("button[data-act]", card).forEach((btn) => {
-      if (!["edit", "hide", "del"].includes(btn.dataset.act)) return;
+      if (btn.dataset.act === "edit") {
+        // 锁定只影响外观与行为：编辑按钮仍可点击（打开只读模式），因此不能设置 disabled。
+        btn.classList.toggle("is-locked", locked);
+        btn.disabled = false;
+        if (locked) {
+          btn.setAttribute("aria-disabled", "true");
+          btn.title = t("该 multi-agent 还有进行中或待验收的会话，点击以只读方式查看");
+        } else {
+          btn.removeAttribute("aria-disabled");
+          btn.removeAttribute("title");
+        }
+        return;
+      }
+      if (!["hide", "del"].includes(btn.dataset.act)) return;
       btn.disabled = locked;
-      if (locked) btn.title = t("该 multi-agent 还有进行中或待验收的会话，暂时不能编辑、隐藏或删除");
+      if (locked) btn.title = t("该 multi-agent 还有进行中或待验收的会话，暂时不能隐藏或删除");
       else btn.removeAttribute("title");
     });
   });

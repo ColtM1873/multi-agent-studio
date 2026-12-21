@@ -16,6 +16,10 @@ async function renderEditorView() {
 
   const isNew = !S.agentId && !S.editingDefault;
   const isDefault = S.editingDefault;
+  // 只读模式由「主界面点击编辑那一刻」的卡片锁定状态决定（S.editorReadOnly）。
+  // 打开之后不做实时检测：即使会话随后完工/被验收，这个页面也保持只读；
+  // 想进普通编辑界面，需要返回主界面重新点击编辑。
+  const readOnly = !isNew && !isDefault && !!S.editorReadOnly;
   let cfg;
   if (S.editingDefault) cfg = await api("/api/default");
   else if (S.agentId) cfg = await api("/api/agents/" + encodeURIComponent(S.agentId));
@@ -23,20 +27,69 @@ async function renderEditorView() {
 
   const canEditSubs = isNew || isDefault;
   const title = isDefault ? t("编辑默认配置") : (isNew ? t("新建 multi-agent") : `${t("编辑")}「${cfg.name}」`);
+  const readonlyTag = readOnly ? ` <span class="readonly-mode-tag">${t("只读模式")}</span>` : "";
 
   view.innerHTML = `
-    <h2 class="section-title">${esc(title)}</h2>
+    <h2 class="section-title">${esc(title)}${readonlyTag}</h2>
     ${isNew ? `<div class="muted" style="margin-bottom:16px;">${t("表单已按默认配置预填，请修改差异项。创建后子 agent 不可增删改名。")}</div>` : ""}
     <div id="editorForm"></div>
     <div style="margin-top:20px;display:flex;gap:12px;justify-content:flex-end;">
-      <button class="btn" id="cancelBtn">${t("取消")}</button>
-      <button class="btn primary" id="saveBtn">${t("保存")}</button>
+      <button class="btn" id="cancelBtn">${readOnly ? t("返回") : t("取消")}</button>
+      ${readOnly ? "" : `<button class="btn primary" id="saveBtn">${t("保存")}</button>`}
     </div>`;
   $("#cancelBtn").onclick = () => leave();
-  $("#saveBtn").onclick = () => saveConfig(cfg, isNew, isDefault);
+  const saveBtn = $("#saveBtn");
+  if (saveBtn) saveBtn.onclick = () => saveConfig(cfg, isNew, isDefault);
   await getSettings().catch(() => {});
   buildForm(cfg, canEditSubs);
-  bindDirty(view);
+  if (readOnly) {
+    view.classList.add("editor-readonly");
+    applyReadOnlyMode($("#editorForm"));
+    editorDirty = false;
+  } else {
+    bindDirty(view);
+  }
+}
+
+/* 只读模式：文本输入框用 readOnly（仍可聚焦、选中、复制），不能用 disabled，
+ * 否则无法复制；复选/单选/下拉、按钮、折叠展开等点击项全部禁用。
+ * 表单外（顶部返回、底部返回）仍可正常离开。 */
+function applyReadOnlyMode(form) {
+  if (!form) return;
+  form.querySelectorAll("input").forEach((el) => {
+    const type = String(el.getAttribute("type") || "text").toLowerCase();
+    if (type === "checkbox" || type === "radio") el.disabled = true;
+    else el.readOnly = true;
+  });
+  form.querySelectorAll("textarea").forEach((el) => { el.readOnly = true; });
+  form.querySelectorAll("select").forEach((el) => { el.disabled = true; });
+  form.querySelectorAll("button").forEach((el) => { el.disabled = true; });
+  // 「额外选项」等折叠内容默认展开；折叠标题不允许再点击或用键盘开合。
+  form.querySelectorAll("details").forEach((el) => {
+    el.open = true;
+    el.addEventListener("toggle", () => { if (!el.open) el.open = true; });
+  });
+  form.querySelectorAll("summary").forEach((el) => { el.setAttribute("aria-disabled", "true"); });
+  // 展开说明的小三角、MCP 健康状态点是 span，没有原生 disabled，需要摘掉点击处理。
+  form.querySelectorAll(".exp-tri, .dot").forEach((el) => {
+    el.onclick = null;
+    el.style.pointerEvents = "none";
+    el.setAttribute("aria-disabled", "true");
+  });
+  // 捕获阶段兜底：内容区里任何点击 / 键盘激活都拦下来，不执行原来的处理函数。
+  form.addEventListener("click", (ev) => {
+    const hit = ev.target && ev.target.closest && ev.target.closest("button, summary, .exp-tri, .dot");
+    if (!hit) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const hit = ev.target && ev.target.closest && ev.target.closest("button, summary, .exp-tri, .dot");
+    if (!hit) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
 }
 
 const info = (tip) => `<i class="info-icon">!<span class="tip">${t(tip)}</span></i>`;
