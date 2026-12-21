@@ -101,6 +101,14 @@ PAGE_NO_CHANGE = "（页面无变化）"
 # 返回时机：拼在旧页面增量之前。
 OLD_TAB_DIFF_NOTICE = "[原标签页增量（原标签页未关闭，元素名仍有效）]"  # BID078
 
+# 本常量于BID115引入：自动切到互动新开的标签页时，替代「请用 tool_21 切换」提示。
+# 返回时机：放在合并后 content 的最前面；英文模式下按现有 english_render 全局替换。  # BID115
+JUMPED_TAB_NOTICE = "[跳转标签页提醒] 上一次对于可交互元素的互动 打开了现在这个新的标签页"  # BID115
+
+# 本常量于BID115引入：旧标签页块（含提示 + diff + 丢失列表）的标题。
+# 返回时机：旧页除无变化占位外仍有内容时，拼在旧页块前、新页 [document] 之前。  # BID115
+OLD_TAB_INTERACTION_NOTICE = "[旧标签页的交互后变动]"  # BID115
+
 
 # 作用：点击后前后 DOM 签名完全一致（死点击）时的诚实说明，防止 LLM 把「无变化」当成成功。
 # 触发条件：点击（含一次重试）后 hover 中性的 DOM 签名逐字节一致，且没有新文本、没有新标签页。
@@ -253,10 +261,10 @@ def focus_mismatch_notice(requested: str, actual: str) -> str:
     )
 
 
-# 作用：提示「本次互动在当前聚焦标签页之外新开了标签页，但聚焦页未变」，引导 LLM 切换过去。
-# 触发条件：点击/批量操作后发现新增了标签页，而聚焦标签页没有改变。
-# 返回时机：_finish_interaction / interact_many 中 opened_names 非空时，作为（或追加到）content。
-# 入参：opened 为已用「、」连接的标签页名串；focus 为当前聚焦标签页名（空则显示「未知标签页」）。
+# 作用：提示新开的标签页，引导 LLM 手动切换；BID115 的成功单新页改用 JUMPED_TAB_NOTICE。  # BID115
+# 触发条件：原来要返回提示的 opened_names 分支，因一次新开多个或自动切换失败而回退。  # BID115
+# 返回时机：作为 content（或追加在旧页增量后）；仍附 tabs；自动切换失败时 error 另带原因。  # BID115
+# 入参：opened 为已用「、」连接的标签页名串；focus 为当前聚焦标签页名（空则显示「未知标签页」）。  # BID115
 def new_tab_notice(opened: str, focus: str) -> str:
     focus = focus or "未知标签页"
     return (

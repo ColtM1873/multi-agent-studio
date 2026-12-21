@@ -320,6 +320,47 @@ def _looks_like_date(text: str) -> bool:
     return any(ch.isdigit() for ch in (text or ""))
 
 
+# 本函数于BID115引入
+def _clean_old_tab_content(content: str, diff_empty: bool) -> str:
+    """去掉空 diff 生成的「（页面无变化）」占位，保留旧页的其它有效内容。
+
+    只在该次 diff 明确为空时才按 ``\\n\\n`` 分段去掉那个占位，不搜索拼接后的
+    子串：真实页面的文本完全可能恰好包含「（页面无变化）」这几个字。
+    """
+    if not diff_empty:
+        return content.strip()
+    parts = [
+        part for part in content.split("\n\n")
+        if part.strip() and part.strip() != rp.PAGE_NO_CHANGE
+    ]
+    return "\n\n".join(parts).strip()
+
+
+# 本函数于BID115引入
+def _indent_old_tab_lines(text: str) -> str:
+    """旧页内容每个非空行整体多一个 tab；空行不补空白。"""
+    return "\n".join(
+        ("\t" + line) if line.strip() else line for line in text.split("\n")
+    )
+
+
+# 本函数于BID115引入
+def _merge_new_tab_content(old_content: str, new_content: str, *, diff_empty: bool) -> str:
+    """自动切页后的 content：提醒 →（旧页块）→ 新页全量，旧页块整体缩进一层。"""
+    old_text = _clean_old_tab_content(old_content, diff_empty)
+    if not old_text:
+        return rp.JUMPED_TAB_NOTICE + "\n" + new_content
+    return (
+        rp.JUMPED_TAB_NOTICE
+        + "\n"
+        + rp.OLD_TAB_INTERACTION_NOTICE
+        + "\n"
+        + _indent_old_tab_lines(old_text)
+        + "\n"
+        + new_content
+    )
+
+
 # One interactive element tag: ``<可点击元素 e12>…</可点击元素 e12>``. Used by the
 # scroll accumulator to drop the fragments that overlap between consecutive
 # (deliberately overlapping) scroll windows.
@@ -919,6 +960,26 @@ class BrowserController:
         opened = "、".join(opened_names)
         return rp.new_tab_notice(opened, self.focused_tab_label())
 
+    # 本函数于BID115引入
+    def _try_auto_switch_new_tab(self, opened_names: list) -> tuple[bool, str, str]:
+        """对唯一的新标签页复用 ``switch_tab`` 的实现并尝试自动切换。
+
+        返回 ``(attempted, new_content, error)``：
+        - ``False, "", ""``：不是恰好一个新标签页，不做自动切换（调用方走旧逻辑）；
+        - ``True, 内容, ""``：已聚焦并读到新页，内容尚未经过最终表现层；
+        - ``True, "", 错误``：尝试过但切换/抓取失败，调用方回退并携带错误。
+        """
+        if len(opened_names) != 1:
+            return False, "", ""
+        result = self._switch_tab_impl(opened_names[0])
+        ok = (
+            result.get("action_ok") in (OK, NOT_CALLED)
+            and result.get("error") in (rp.NO_ERROR, "", None)
+        )
+        if not ok:
+            return True, "", str(result.get("error") or "自动切换标签页失败")
+        return True, str(result.get("content") or ""), ""
+
     def _probe_focused_target(self) -> Optional[str]:
         """The tab the human is looking at, for the **initial** pick only.
 
@@ -1125,6 +1186,20 @@ class BrowserController:
         tree after ``reconcile`` would re-activate removed keys and break the
         lost-element detection.
         """
+        return self._incremental_content_with_flag(  # BID115
+            old_lines, new_tree, target_id, notice, old_url  # BID115
+        )[0]  # BID115
+
+    # 本函数于BID115引入
+    def _incremental_content_with_flag(
+        self,
+        old_lines: list[OutLine],
+        new_tree: EnhancedTree,
+        target_id: str,
+        notice: str = "",
+        old_url: str = "",
+    ) -> tuple[str, bool]:
+        """同 ``_incremental_content``，并返回该次 diff 是否为「（页面无变化）」。"""
         registry = self._registry_for(target_id)
         new_lines = self.serialize_lines_tree(new_tree, target_id)
         diff = compute_diff(old_lines, new_lines, old_url, new_tree.url)
@@ -1133,7 +1208,7 @@ class BrowserController:
         lost_text = format_lost(lost)
         if lost_text:
             parts.append(lost_text)
-        return "\n\n".join(p for p in parts if p)
+        return "\n\n".join(p for p in parts if p), diff == rp.PAGE_NO_CHANGE
 
     def _viewport_scroll_note(self, ctx: "_InteractContext") -> str:
         """A notice when the interaction auto-scrolled the whole document.
@@ -2799,9 +2874,9 @@ class BrowserController:
             + (fill_notice + "\n\n" if fill_notice else "")
             + self._title_change_notice(target_id, old_name)
         )
-        content = self._incremental_content(
-            old_lines, new_tree, target_id, notice, old_url=old_tree.url
-        )
+        content, old_diff_empty = self._incremental_content_with_flag(  # BID115
+            old_lines, new_tree, target_id, notice, old_url=old_tree.url  # BID115
+        )  # BID115
         scroll_note = self._viewport_scroll_note(ctx)
         if scroll_note:
             content = scroll_note + "\n\n" + content
@@ -2810,9 +2885,9 @@ class BrowserController:
         # 返回也用同一个前缀，任何出口都不再漏拼。
         content = self._panel_verdict_notice(ctx, extras) + content  # BID095
 
-        # The click may have opened a background tab without moving focus. The
-        # focused page then looks unchanged, so tell the LLM explicitly and hand
-        # it the full tab list instead.
+        # The click may have opened a background tab without moving focus.  # BID115
+        # BID115: one new tab is auto-focused and merged below; the old notice
+        # is only for multiple new tabs or an auto-switch failure fallback.
         # BID083：BID081 曾在这里「只要有新标签页且当前页 URL 未变就直接丢弃原页
         # diff」，那是对功能的阉割（新标签页场景也可能同时带来真实的当前页变化）。
         # 现已回滚：噪声改由 dom/diff.py 的「行内容是否已被旧内容包含」判断处理，
@@ -2832,16 +2907,38 @@ class BrowserController:
         # A click that closes a popup / clears a selection removes content; the
         # diff only reports additions, so say so explicitly rather than a
         # misleading "（页面无变化）".
-        elif not opened_names and before_sig and rp.PAGE_NO_CHANGE in content:
+        elif not opened_names and before_sig and old_diff_empty:  # BID115
             if after_sig and after_sig != before_sig:
                 content += rp.STRUCTURE_CHANGED_NOTICE
             else:
                 opened_names = self._await_opened_tabs(old_target_ids)
         if opened_names:
-            extra = self._new_tab_notice(opened_names)
-            # When the focused page did change, keep it and append the hint;
-            # when it did not, the new tab *is* the outcome.
-            content = extra if rp.PAGE_NO_CHANGE in content else content + "\n\n" + extra
+            legacy_notice = self._new_tab_notice(opened_names)  # BID115
+            attempted, new_text, switch_error = self._try_auto_switch_new_tab(opened_names)  # BID115
+            if attempted and not switch_error:  # BID115
+                content = _merge_new_tab_content(  # BID115
+                    content, new_text, diff_empty=old_diff_empty  # BID115
+                )  # BID115
+                return self._attach_panel(  # BID115
+                    self._base_result(  # BID115
+                        FULL,  # BID115
+                        FAIL if fill_error else OK,  # BID115
+                        content,  # BID115
+                        error=fill_error or rp.NO_ERROR,  # BID115
+                        include_tabs=True,  # BID115
+                    ),  # BID115
+                    panel_outcome,  # BID115
+                )  # BID115
+            old_text = _clean_old_tab_content(content, old_diff_empty)  # BID115
+            content = (old_text + "\n\n" + legacy_notice) if old_text else legacy_notice  # BID115
+            if switch_error:  # BID115
+                err = f"{fill_error}\n{switch_error}" if fill_error else switch_error  # BID115
+                return self._attach_panel(  # BID115
+                    self._base_result(  # BID115
+                        INCREMENTAL, FAIL, content, error=err, include_tabs=True,  # BID115
+                    ),  # BID115
+                    panel_outcome,  # BID115
+                )  # BID115
             return self._attach_panel(  # BID109
                 self._base_result(  # BID109
                     INCREMENTAL, FAIL if fill_error else OK, content,  # BID109
@@ -3432,6 +3529,7 @@ class BrowserController:
                 if not _fills_same(fval, current):
                     failed_fills.append((fname, current))
 
+        old_diff_empty = False  # BID115
         if focus_changed:
             new_tree = self.capture_tree(new_focus)
             new_text = self.serialize_tree(new_tree, new_focus)  # BID078
@@ -3442,13 +3540,11 @@ class BrowserController:
                 else new_text  # BID078
             )  # BID078
             mode = FULL
-        elif opened_names:
-            # Trailing click opened a background tab without moving focus:
-            # keep the fills done on the still-open original tab, then hint the tab.  # BID078
-            content = "\n\n".join(  # BID078
-                p for p in ["\n\n".join(diff_parts), self._new_tab_notice(opened_names)] if p  # BID078
-            )  # BID078
-            mode = INCREMENTAL
+        elif opened_names:  # BID115
+            # 新标签页分支先只保留旧页内容；等尾部提示拼完后统一自动切换/回退。  # BID115
+            content = "\n\n".join(diff_parts)  # BID115
+            old_diff_empty = not diff_parts  # BID115
+            mode = INCREMENTAL  # BID115
         else:
             new_tree = self.capture_tree(target_id)
             new_lines = self.serialize_lines_tree(new_tree, target_id)  # BID078
@@ -3470,6 +3566,7 @@ class BrowserController:
             content = "\n\n".join(  # BID078
                 p for p in [notice.strip()] + diff_parts + [lost_text] if p  # BID078
             ) or rp.PAGE_NO_CHANGE  # BID078
+            old_diff_empty = not diff_parts  # BID115
             # A trailing click may have opened a background tab whose target is
             # registered a beat late (see ``_await_opened_tabs``). Re-check now
             # (the capture above already spent some time), then poll if the
@@ -3478,14 +3575,8 @@ class BrowserController:
                 late = self._opened_tab_names(old_target_ids)
                 if late and not opened_names:
                     opened_names = late
-                    extra = self._new_tab_notice(late)
-                    content = (
-                        extra if rp.PAGE_NO_CHANGE in content else content + "\n\n" + extra
-                    )
-                if not opened_names and rp.PAGE_NO_CHANGE in content:
+                if not opened_names and content == rp.PAGE_NO_CHANGE:  # BID115
                     opened_names = self._await_opened_tabs(old_target_ids)
-                    if opened_names:
-                        content = self._new_tab_notice(opened_names)
             mode = INCREMENTAL
 
         include_tabs = focus_changed or bool(opened_names)
@@ -3523,6 +3614,19 @@ class BrowserController:
                 )  # BID100
         if batch_notice:  # BID100
             content = batch_notice + "\n\n" + content  # BID100
+        # BID115：只在原来会走 new_tab_notice 的 opened_names 分支上处理。
+        # 此时旧页增量、收尾面板披露与批量面板披露都已经拼好，直接整体作为旧页块。  # BID115
+        if opened_names and not focus_changed:  # BID115
+            legacy_notice = self._new_tab_notice(opened_names)  # BID115
+            attempted, new_text, switch_error = self._try_auto_switch_new_tab(opened_names)  # BID115
+            if attempted and not switch_error:  # BID115
+                content = _merge_new_tab_content(content, new_text, diff_empty=old_diff_empty)  # BID115
+                mode = FULL  # BID115
+            else:  # BID115
+                old_text = _clean_old_tab_content(content, old_diff_empty)  # BID115
+                content = (old_text + "\n\n" + legacy_notice) if old_text else legacy_notice  # BID115
+                if switch_error:  # BID115
+                    error_msg = f"{error_msg}\n{switch_error}" if error_msg else switch_error  # BID115
         # BID109：批量的面板结论也进结构化字段。收尾点击是「一次动作」，中间 fill 是
         # 「多个字段各一次」，所以用 ``fields`` 分开表达，别用一个 `state` 蒙混：
         # 批次里一个字段的面板开着、另一个关着是常态。
@@ -4405,6 +4509,11 @@ class BrowserController:
     @_finalize_llm_output  # BID084
     def switch_tab(self, tab_id: str) -> dict:
         """tool_21_switch_tab: focus an existing tab and return its full DOM."""
+        return self._switch_tab_impl(tab_id)  # BID115
+
+    # 本函数于BID115引入（从原 switch_tab 原样抽出，公开工具与自动切页共用）
+    def _switch_tab_impl(self, tab_id: str) -> dict:
+        """切换并返回全量（不做最终表现层，由外层统一收口）。"""
         try:
             self.ensure_connected()
         except (BrowserLaunchError, CDPError) as exc:
@@ -4432,7 +4541,10 @@ class BrowserController:
         # return the tab that is *actually* focused, with an explicit notice.
         if actual is not None and actual != target_id:
             result = self._full_result_for(actual)
-            result["content"] = self._focus_mismatch_notice(target_id, actual) + result["content"]
+            mismatch = self._focus_mismatch_notice(target_id, actual)  # BID115
+            result["content"] = mismatch + result["content"]  # BID115
+            result["action_ok"] = FAIL  # BID115
+            result["error"] = mismatch.strip()  # BID115
         return result
 
     @_finalize_llm_output  # BID084

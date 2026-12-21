@@ -1,6 +1,7 @@
 import asyncio
 
 from browser_agent import bid065_trace  # BID065
+from browser_agent import return_prompt as rp  # BID115
 from app.runtime.browser_tools_privacy_mask import make_sensitive_masker,_mask_deep
 from app.runtime.browser_tools_debug_log import _debug_enabled,_write_debug_log,_invoke_debug
 
@@ -9,6 +10,26 @@ bid065_trace.set_provider(_debug_enabled)  # BID065: 时间戳探针只在「浏
 
 _paused: bool = False
 PAUSE_PROMPT = "用户已中止你的浏览器操作。请立即中止任何形式的工具调用，迅速结束。"
+
+
+# 本函数于BID115引入
+def _trim_tool_message_result(sync_func, result):
+    """在进入 ToolMessage 前裁剪成功态冗余字段；失败/部分失败原样保留。"""
+    if not isinstance(result, dict):
+        return result
+    clean_success = (
+        result.get("action_ok") in (rp.OK, rp.NOT_CALLED)
+        and result.get("error") in (rp.NO_ERROR, "", None)
+    )
+    if not clean_success:
+        return result
+    trimmed = dict(result)
+    trimmed.pop("action_ok", None)
+    trimmed.pop("error", None)
+    if getattr(sync_func, "__name__", "") == "switch_tab":
+        trimmed.pop("tabs", None)
+    return trimmed
+
 
 def _legacy_is_paused() -> bool:
     """单实例兼容路径的暂停标志（没有会话上下文时使用）。"""
@@ -204,6 +225,7 @@ async def _wrap_up(sync_func , **kwargs) -> str:
         elif isinstance(result, dict):
             log_content = str(result["content"]) if result.get("content") else str(result)
 
+    result = _trim_tool_message_result(sync_func, result)  # BID115
     if debug_on:
         _write_debug_log(sync_func.__name__, llm_input, log_content, capture)
         bid065_trace.mark_elapsed("_wrap_up 写debug日志", _bid065_t0)  # BID065
