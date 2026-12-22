@@ -1523,16 +1523,52 @@ function pairRandomColor(used) {
 
 const PAIR_MIRROR_COMPARE_LIMIT = 60000; // 超过此长度不再逐次做「彩色/纯文本等高」量测，直接纯文本镜像
 
+/* 真实滚动条槽宽（CSS px，带小数）。offsetWidth/clientWidth 都是取整值，高 DPI 缩放下
+   两者之差可能是 14 或 15，不能直接当亚像素槽宽。用一个不显示的可滚动探针，把它的
+   内容宽度量到小数；按 devicePixelRatio 缓存（缩放变化后重测）。 */
+let pairGutterCache = null;
+function pairScrollbarGutterWidth() {
+  const dpr = window.devicePixelRatio || 1;
+  if (pairGutterCache && pairGutterCache.dpr === dpr) return pairGutterCache.width;
+  if (!document.body) return 0;
+  let width = 0;
+  try {
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:fixed;left:-9999px;top:0;width:100px;height:100px;overflow-y:scroll;box-sizing:border-box;padding:0;border:0;visibility:hidden;pointer-events:none;";
+    const inner = document.createElement("div");
+    inner.style.cssText = "display:block;width:auto;height:1px;margin:0;padding:0;border:0;";
+    probe.appendChild(inner);
+    document.body.appendChild(probe);
+    width = Math.max(0, probe.getBoundingClientRect().width - inner.getBoundingClientRect().width);
+    probe.remove();
+  } catch (e) { width = 0; }
+  if (width > 0) pairGutterCache = { dpr, width };
+  return width;
+}
+
 function pairHighlightSize(textarea) {
-  let borderX = 0, borderY = 0;
+  let borderX = 0, borderY = 0, bothEdges = false, stableGutter = false, overflowY = "auto";
   try {
     const cs = getComputedStyle(textarea);
     borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
     borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    bothEdges = /(^|\s)both-edges(\s|$)/.test(cs.scrollbarGutter || "");
+    stableGutter = /(^|\s)stable(\s|$)/.test(cs.scrollbarGutter || "");
+    overflowY = cs.overflowY || "auto";
   } catch (e) { /* ignore */ }
-  // clientWidth 已扣掉滚动条与边框；加回边框后正好等于「文本内容 + padding + 边框」，
-  // 与镜像层（box-sizing: border-box、同样的 border/padding）逐像素对齐。
-  return { width: textarea.clientWidth + borderX, height: textarea.clientHeight + borderY };
+  // clientWidth 是取整后的整数且不含滚动条槽；flex 布局下 textarea 的真实宽度带小数。
+  // 直接拿取整值会让镜像比 textarea 多出不足 1px 的文本宽，临界宽度下镜像能多容纳
+  // 一个字——正常显示看不出来，但选区/光标按 textarea 的折行绘制，就会与镜像错位重影。
+  // 改用 getBoundingClientRect() 的真实小数宽度，再扣掉真实槽宽（由探针量到小数）。
+  // 是否预留槽不能拿 offsetWidth-clientWidth 判断：高 DPI 下边框取整也会混进这个差值。
+  const rect = textarea.getBoundingClientRect();
+  const hasScrollbar = overflowY === "scroll"
+    || (overflowY === "auto" && textarea.scrollHeight > textarea.clientHeight);
+  const gutterX = (stableGutter || hasScrollbar) ? pairScrollbarGutterWidth() * (bothEdges ? 2 : 1) : 0;
+  return {
+    width: Math.max(0, rect.width - gutterX),
+    height: textarea.clientHeight + borderY
+  };
 }
 
 /* 填充镜像内容。彩色 span 在极少数折行边界会让行数比 textarea 多一行（Chromium 对
