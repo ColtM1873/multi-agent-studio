@@ -325,21 +325,48 @@ def _markdown_table_context_by_line(lines: list[str]) -> dict[int, list[str]]:
     return contexts
 
 
+# 页边界哨兵的格式（由 app/runtime/word_com.py 的 ``_page_token`` 生成）：
+#   STPB<8 位随机 hex>PAGE<页码>END
+# 末尾 END 是显式截止符：PAGE1END 不是 PAGE10END / PAGE11END 的前缀或子串，
+# 页码直接用十进制原文即可，不需要按总页数的位宽补零。
+_PAGE_TOKEN_FAMILY_RE = re.compile(r"STPB[0-9A-Fa-f]+PAGE\d+END")
+
+
+def _scan_page_tokens(markdown: str, page_tokens: list[str]) -> Optional[list[re.Match]]:
+    """用结构化正则扫描整份 Markdown 的页哨兵，并校验完整性与顺序。
+
+    不能对每个 token 用 ``markdown.count(token)`` / ``str.find``：那是子串匹配，
+    旧实现 ``…P1`` 会把 ``…P10``、``…P11`` 也算进去（≥10 页必回退）。这里按
+    token 的完整结构匹配（页码后有 END 截止符），再要求：扫描到的哨兵数量 ==
+    页数，且第 i 个完整匹配必须正好是第 i 页的 token（i = 1..N）。多一个、少一个、
+    错位、token 不完整都返回 None，由调用方整体回退为无页码转换，绝不输出错位页头。
+    """
+    if not page_tokens or len(set(page_tokens)) != len(page_tokens):
+        return None
+    matches = list(_PAGE_TOKEN_FAMILY_RE.finditer(markdown))
+    if len(matches) != len(page_tokens):
+        return None
+    for page_no, (match, token) in enumerate(zip(matches, page_tokens), 1):
+        # 完整 token 必须完全相等，且内嵌页码必须正好是第 page_no 页（1..N 顺序）。
+        if match.group(0) != token or not token.endswith(f"PAGE{page_no}END"):
+            return None
+    return matches
+
+
 def _format_markdown_with_page_markers(
     markdown: str, page_tokens: list[str], total: int
 ) -> Optional[str]:
     """把带页哨兵的 Markdown 整理成每页 ``page N / 总页数`` + 页内容。
 
     页头加在行号处理之前（raw markdown 阶段），之后再交给 ``_paginate_lines``。
-    token 出现次数/顺序对不上等异常返回 None（调用方回退，不注入页码）。
+    token 缺失/多出/顺序对不上等异常返回 None（调用方回退，不注入页码）。
     """
     if total < 1 or len(page_tokens) != total:
         return None
-    positions: list[int] = []
-    for token in page_tokens:
-        if markdown.count(token) != 1:
-            return None
-        positions.append(markdown.find(token))
+    matches = _scan_page_tokens(markdown, page_tokens)
+    if matches is None:
+        return None
+    positions = [m.start() for m in matches]
     if any(positions[i] >= positions[i + 1] for i in range(total - 1)):
         return None
 
@@ -352,9 +379,9 @@ def _format_markdown_with_page_markers(
 
     chunks: list[str] = []
     prev = 0
-    for pos, token in zip(positions, page_tokens):
-        chunks.append(markdown[prev:pos])
-        prev = pos + len(token)
+    for match in matches:
+        chunks.append(markdown[prev:match.start()])
+        prev = match.end()
     chunks.append(markdown[prev:])
 
     # chunks[0] 是第 1 页书签之前的文本（正常为空）；chunks[1..N] 是各页原始内容。

@@ -621,7 +621,12 @@ async function openSensitiveForm() {
 
 async function openAdvancedSettings() {
   let s;
-  try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  try {
+    // 每次打开都从后端取最新设置：读取 .docx 时若 Word COM 不可用，后端会把
+    // file_tools_page_info 自动置 false 并落盘；只看前端缓存仍会显示为开启。
+    settingsCache = await api("/api/settings");
+    s = settingsCache;
+  } catch (e) { toast(e.message, true); return; }
   // 「消息目录小标题居中显示」的默认值跟随「消息目录单条多行显示」：多行开 → 左对齐（不勾），
   // 多行关 → 居中（勾）。settings 里存 null / 缺失 = 仍然跟随；存布尔值 = 用户已显式指定。
   let msgDrawerSubCenterAuto = typeof s.msg_drawer_sub_center !== "boolean";

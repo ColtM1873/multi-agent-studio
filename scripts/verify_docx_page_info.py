@@ -32,14 +32,19 @@ from app.runtime import file_tools, word_com  # noqa: E402
 
 
 def check_pure_markdown():
-    toks = ["TOKENPAGEALPHA1", "TOKENPAGEALPHA2", "TOKENPAGEALPHA3"]
+    base = "STPB0A1B2C3D"
+
+    def tok(n: int) -> str:
+        return f"{base}PAGE{n}END"
+
+    toks = [tok(1), tok(2), tok(3)]
     md = (
-        "TOKENPAGEALPHA1Intro line\n\n"
+        f"{tok(1)}Intro line\n\n"
         "|  |  |\n| --- | --- |\n"
         "| Row 1 | a |\n"
-        "| TOKENPAGEALPHA2Row 2 | b |\n"
+        f"| {tok(2)}Row 2 | b |\n"
         "| Row 3 | c |\n\n"
-        "tail TOKENPAGEALPHA3 end\n"
+        f"tail {tok(3)} end\n"
     )
     out = file_tools._format_markdown_with_page_markers(md, toks, 3)
     assert out is not None
@@ -60,8 +65,35 @@ def check_pure_markdown():
     assert file_tools._format_markdown_with_page_markers("no tokens", toks, 3) is None
     # token 顺序不对 → 同样回退。
     assert file_tools._format_markdown_with_page_markers(
-        "TOKENPAGEALPHA2a TOKENPAGEALPHA1b", toks[:2], 2
+        f"{tok(2)}a {tok(1)}b", toks[:2], 2
     ) is None
+    # 哨兵重复 / 多出未知页 / token 不完整（缺 END 截止符）→ 都必须整体回退。
+    assert file_tools._format_markdown_with_page_markers(
+        f"{tok(1)}a {tok(1)}b", toks[:2], 2
+    ) is None
+    assert file_tools._format_markdown_with_page_markers(
+        "\n".join(tok(i) for i in range(1, 14)), [tok(i) for i in range(1, 13)], 12
+    ) is None
+    assert file_tools._format_markdown_with_page_markers(f"{base}PAGE1content", [tok(1)], 1) is None
+
+    # ≥10 页回归（不补零）：旧实现 markdown.count("…P1") 会把 …P10…P12 都算进去。
+    # 现在按完整结构 PAGE<数字>END 扫描，PAGE1END 不会命中 PAGE10END。
+    toks12 = [tok(i) for i in range(1, 13)]
+    md12 = "\n".join(f"{tok}content {i}" for i, tok in enumerate(toks12, 1))
+    out12 = file_tools._format_markdown_with_page_markers(md12, toks12, 12)
+    assert out12 is not None
+    assert [ln for ln in out12.splitlines() if re.fullmatch(r"page \d+ / 12", ln)] == [
+        f"page {i} / 12" for i in range(1, 13)
+    ]
+
+    # 1000 页也不依赖补零/位宽：完整结构扫描照样成立。
+    toks1000 = [tok(i) for i in range(1, 1001)]
+    md1000 = "\n".join(f"{t}line {i}" for i, t in enumerate(toks1000, 1))
+    out1000 = file_tools._format_markdown_with_page_markers(md1000, toks1000, 1000)
+    assert out1000 is not None
+    assert out1000.splitlines()[0] == "page 1 / 1000"
+    assert out1000.splitlines()[-2:] == ["page 1000 / 1000", "line 1000"]
+    assert len([ln for ln in out1000.splitlines() if re.fullmatch(r"page \d+ / 1000", ln)]) == 1000
     print("[1] 纯 Markdown 页头 / 拆表 / 异常回退 OK")
 
 
@@ -327,46 +359,200 @@ def check_lazy_detection_through_read_file():
     print("[3.2] read_file 仅在首次 .docx 触发检测；无 Word 自动关开关且旧闭包不再输出页码 OK")
 
 
-def _make_word_docs(work: Path) -> tuple[Path, Path]:
-    """用本机 Word 造两份临时 docx：普通多页段落、跨页长表格。"""
-    import pythoncom
+def check_reuse_running_word():
+    """已有桌面 Word 时必须复用：不 DispatchEx、不改 Visible、不退出它。"""
     import win32com.client
+
+    class FakeWord:
+        def __init__(self):
+            self.Visible = True
+            self.DisplayAlerts = -1
+            self.quit_calls = 0
+
+        def Quit(self, *args, **kwargs):
+            self.quit_calls += 1
+
+    fake = FakeWord()
+    orig_attach = word_com._attach_running_word
+    orig_dispatch = win32com.client.DispatchEx
+    try:
+        word_com._attach_running_word = lambda: fake
+
+        def _no_dispatch(*_args, **_kwargs):
+            raise AssertionError("已有 Word 时不应 DispatchEx 新建实例")
+
+        win32com.client.DispatchEx = _no_dispatch
+        assert word_com._acquire_word() == (fake, False)
+        assert word_com.word_com_available() is True
+        assert fake.Visible is True and fake.DisplayAlerts == -1 and fake.quit_calls == 0
+
+        # 拿不到已有实例才新建，并在探测结束后退出「自己新建的」实例。
+        created = FakeWord()
+        word_com._attach_running_word = lambda: None
+        win32com.client.DispatchEx = lambda _name: created
+        assert word_com._acquire_word() == (created, True)
+        assert word_com.word_com_available() is True
+        assert created.quit_calls >= 1
+    finally:
+        word_com._attach_running_word = orig_attach
+        win32com.client.DispatchEx = orig_dispatch
+    print("[3.3] 已有 Word 时复用（不 DispatchEx / 不改 Visible / 不退出）；无实例时才新建并退出 OK")
+
+
+def check_build_bookmarked_reuses_running_word():
+    """build_bookmarked_docx 复用已有 Word：打开临时副本、恢复选项、不退出桌面 Word。"""
+    opened: dict[str, object] = {}
+
+    class FakeBookmarks:
+        def Add(self, name, rng):
+            opened.setdefault("bookmarks", []).append(name)
+
+    class FakeDoc:
+        def __init__(self):
+            self.Bookmarks = FakeBookmarks()
+
+        def ComputeStatistics(self, _kind):
+            return 12
+
+        def GoTo(self, *_args):
+            return object()
+
+        def SaveAs2(self, path, _fmt):
+            with open(path, "wb") as f:
+                f.write(b"fake-docx-bytes")
+
+        def Close(self, *_args):
+            opened["closed"] = opened.get("closed", 0) + 1
+
+    class FakeDocuments:
+        def Open(self, path, **_kwargs):
+            opened["path"] = path
+            return FakeDoc()
+
+    class FakeOptions:
+        UpdateLinksAtOpen = True
+
+    class FakeWord:
+        Visible = True
+        DisplayAlerts = -1
+        AutomationSecurity = 1
+
+        def __init__(self):
+            self.Documents = FakeDocuments()
+            self.Options = FakeOptions()
+            self.quit_calls = 0
+
+        def Quit(self, *args, **kwargs):
+            self.quit_calls += 1
+
+    fake = FakeWord()
+    orig_attach = word_com._attach_running_word
+    try:
+        word_com._attach_running_word = lambda: fake
+        with tempfile.TemporaryDirectory(prefix="studio_page_fake_word_") as d:
+            src = Path(d) / "sample.docx"
+            src.write_bytes(b"original-bytes")
+            result = word_com.build_bookmarked_docx(str(src))
+            assert result is not None
+            data, pages, names = result
+            assert data == b"fake-docx-bytes" and pages == 12 and len(names) == 12
+            assert len(set(names)) == 12 and all(n.isalnum() for n in names)
+            # 新哨兵结构：STPB<8位hex>PAGE<页码>END（页码不补零）；END 截止符保证
+            # PAGE1END 不会成为 PAGE10END 的一部分。
+            assert all(re.fullmatch(r"STPB[0-9A-F]{8}PAGE\d+END", n) for n in names), names[:2]
+            assert names[0].endswith("PAGE1END") and names[-1].endswith("PAGE12END"), (
+                names[:2] + names[-1:]
+            )
+            assert not any(
+                a != b and a in b for a in names for b in names
+            ), names
+            # 打开的是临时目录里的同名副本，不是原文件。
+            opened_path = Path(str(opened["path"]))
+            assert opened_path.name == "sample.docx" and opened_path != src, opened["path"]
+            assert "studio_word_pages_" in str(opened_path)
+            assert src.read_bytes() == b"original-bytes"
+        # 复用的桌面 Word：选项恢复、Visible 不变、不退出。
+        assert fake.Visible is True
+        assert fake.DisplayAlerts == -1 and fake.AutomationSecurity == 1
+        assert fake.Options.UpdateLinksAtOpen is True
+        assert fake.quit_calls == 0
+        assert opened["closed"] == 1, opened
+    finally:
+        word_com._attach_running_word = orig_attach
+    print("[3.4] 复用已有 Word 打开临时副本 / 恢复选项 / 不退出桌面 Word OK")
+
+
+def _make_word_docs(work: Path) -> tuple[Path, Path]:
+    """用本机 Word 造两份临时 docx：普通多页段落、跨页长表格。
+
+    桌面 Word 已打开时复用现有实例（DispatchEx 新建实例会触发 Office 的宏安全
+    声明弹窗并卡住自动化）；没有可复用实例时才新建，并在结束时退出自己新建的实例。
+    """
+    import pythoncom
+
+    from app.runtime import word_com as wc
 
     p_para = work / "natural_pages.docx"
     p_table = work / "long_table.docx"
     pythoncom.CoInitialize()
     word = None
+    owned = False
+    doc = None
+    saved_state: dict[str, object] = {}
     try:
-        word = win32com.client.DispatchEx("Word.Application")
-        word.Visible = False
-        word.DisplayAlerts = 0
-        word.AutomationSecurity = 3
+        word, owned = wc._acquire_word()
+        for attr in ("DisplayAlerts", "AutomationSecurity"):
+            try:
+                saved_state[attr] = getattr(word, attr)
+            except Exception:
+                pass
+        try:
+            if owned:
+                word.Visible = False
+            word.DisplayAlerts = 0
+            word.AutomationSecurity = 3
+        except Exception:
+            pass
 
-        doc = word.Documents.Add()
-        sel = word.Selection
-        for i in range(1, 56):
-            sel.TypeText(
+        doc = word.Documents.Add(Visible=False)
+        content = doc.Content
+        # 110 段：确保 Word 排出的页数 ≥10，覆盖「页码 token 不能互为前缀」的回归
+        # （旧实现 P1 会被 count 成 P10/P11… 导致整体回退）。
+        for i in range(1, 111):
+            content.InsertAfter(
                 f"Section {i} paragraph. The quick brown fox jumps over the lazy dog "
                 "repeatedly to fill this page with enough text so that Word must "
                 "paginate the document naturally across multiple pages."
             )
-            sel.TypeParagraph()
+            content.InsertAfter("\r")
         doc.SaveAs2(str(p_para), 16)
         doc.Close(0)
+        doc = None
 
-        doc = word.Documents.Add()
-        sel = word.Selection
-        sel.TypeText("Intro paragraph before the long table. " + "Some introductory text. " * 6)
-        sel.TypeParagraph()
-        tbl = doc.Tables.Add(sel.Range, 70, 3)
+        doc = word.Documents.Add(Visible=False)
+        doc.Content.InsertAfter("Intro paragraph before the long table. " + "Some introductory text. " * 6)
+        doc.Content.InsertAfter("\r")
+        tbl = doc.Tables.Add(doc.Content, 70, 3)
         for r in range(1, 71):
             tbl.Cell(r, 1).Range.Text = f"Row {r}"
             tbl.Cell(r, 2).Range.Text = f"Alpha value {r} " + "filler words " * 4
             tbl.Cell(r, 3).Range.Text = f"Beta {r}"
         doc.SaveAs2(str(p_table), 16)
         doc.Close(0)
+        doc = None
     finally:
-        if word is not None:
+        if doc is not None:
+            try:
+                doc.Close(0)
+            except Exception:
+                pass
+        if word is not None and not owned:
+            for attr, val in saved_state.items():
+                try:
+                    setattr(word, attr, val)
+                except Exception:
+                    pass
+        if word is not None and owned:
             try:
                 word.Quit(0)
             except Exception:
@@ -392,9 +578,10 @@ def check_real_word():
         heads = _page_heads(para_md)
         assert heads and heads[0].startswith("page 1 / "), heads[:3]
         total = int(heads[0].rsplit(" / ", 1)[1])
+        assert total >= 10, total
         assert heads == [f"page {i} / {total}" for i in range(1, total + 1)], heads
         assert "Section 1 paragraph" in para_md
-        assert "Section 55 paragraph" in para_md
+        assert "Section 110 paragraph" in para_md
         # 末尾空页也应有页头（这个样本最后一个是空段）。
         assert para_md.rstrip().endswith(f"page {total} / {total}")
 
@@ -481,6 +668,8 @@ def main():
     check_startup_reset_and_lazy_detection()
     check_api_guard()
     check_lazy_detection_through_read_file()
+    check_reuse_running_word()
+    check_build_bookmarked_reuses_running_word()
     check_real_word()
     print("ALL OK")
 
