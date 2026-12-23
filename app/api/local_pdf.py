@@ -33,6 +33,10 @@ from app.services import win_file_dialog
 
 router = APIRouter(tags=["local-pdf"])
 
+# 本功能已停用（硬闸）：即使有人绕过 Settings 校验把字段改成 True，端点也不会再弹窗/转换。
+# 将来若要重新开放，需同时改这里与 app/config/settings.py 的校验器。
+_LOCAL_PDF_CONVERT_ENABLED = False
+
 # 与「将本地md转换为HTML」共用同一把锁（对话框共用同一套 Win32 实现）。
 _dialog_lock = win_file_dialog.DIALOG_LOCK
 
@@ -61,10 +65,10 @@ def _target_md_path(pdf_path: Path) -> Path:
 @router.post("/api/convert-local-pdf")
 def convert_local_pdf(body: ConvertLocalPdfRequest | None = None):
     settings = load_settings(config_store._dir)
-    if not settings.show_local_pdf_convert_button:
+    if not _LOCAL_PDF_CONVERT_ENABLED or not settings.show_local_pdf_convert_button:
         raise HTTPException(
             status_code=400,
-            detail="「将本地PDF转换为md」功能未开启，请先在系统设置里开启",
+            detail="「将本地PDF转换为md」功能已停用",
         )
     if not win_file_dialog.supported():
         raise HTTPException(

@@ -2274,8 +2274,7 @@ async function renderChatView() {
       <div class="chat-head-right">
       <span class="status-indicator" id="statusInd"></span>
       <span class="edit-mode-badge" id="editModeBadge" style="display:none;">✏️ ${t("编辑模式")}</span>
-      <button class="btn small" id="localPdfConvertBtn" data-head-btn="local-pdf-convert" style="display:none;" title="${t("选择一个本地 .pdf 文件，复用文件工具的 PDF→Markdown 转换（是否提取表格由「进阶设置 → 📄 PDF 表格提取」决定），保存在该 PDF 文件所在目录（同名 .md；已存在时另存为带时间戳的文件）。")}">📄 ${t("将本地PDF转换为md")}</button>
-      <button class="btn small" id="localMdConvertBtn" data-head-btn="local-md-convert" style="display:none;" title="${t("选择一个本地 .md 文件，用系统设置里的「HTML 转换配置表」把它转成可打印 HTML，保存在该 md 文件所在目录（同名 .html；已存在时另存为带时间戳的文件）。")}">🖨 ${t("将本地md转换为HTML")}</button>
+      <button class="btn small" id="localMdConvertBtn" data-head-btn="local-md-convert" style="display:none;" title="${exportLocalMdButtonTitle()}">${exportLocalMdButtonLabel()}</button>
       <button class="btn small" id="editSessionPromptBtn" data-head-btn="edit-session-prompt" style="display:none;">📝 ${t("编辑会话常用prompt")}</button>
       <button class="btn small" id="memoryStoreBtn" data-head-btn="memory-store" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>
       <button class="btn small" id="delAllMsgBtn" data-head-btn="del-all-msg" title="${t("删除全部历史消息")}">🗑️ ${t("删除全部历史消息")}</button>
@@ -2293,7 +2292,7 @@ async function renderChatView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
-      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" data-export-title-scope="chat" style="display:none;" title="${exportChainButtonTitle("chat")}">${exportChainButtonLabel()}</button>
       <button class="btn small" id="msgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
       <select id="subgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${mainHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
       </div>
@@ -2467,7 +2466,7 @@ async function renderChatView() {
         <span class="status-indicator" id="refStatusInd" style="display:none;"></span>
         <select id="refSubgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${refHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
         ${!sameStoreNs ? `<button class="btn small" id="refMemoryStoreBtn" data-head-btn="memory-store" title="${t("查看/编辑记忆库")}">🧠 ${t("查看/编辑记忆库")}</button>` : ""}
-        <button class="btn small" id="refChainExportBtn" data-head-btn="chain-export" style="display:none;" title="${t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+        <button class="btn small" id="refChainExportBtn" data-head-btn="chain-export" data-export-title-scope="chat" style="display:none;" title="${exportChainButtonTitle("chat")}">${exportChainButtonLabel()}</button>
         <button class="btn small" id="refMsgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
       </div>`;
     refHead.addEventListener("mouseover", () => { chatHoverSide = "ref"; });
@@ -2675,20 +2674,15 @@ async function renderChatView() {
   syncChatBrowserIndicators();
   // 分屏参考列的按钮是上面才创建的，这里再统一挂一次顶部按钮栏配色。
   applyHeadBtnColors();
-  // 「将本地PDF转换为md」「将本地md转换为HTML」两个按钮（都在「编辑会话常用prompt」
-  // 左侧，PDF 按钮在 md 按钮左边）是否显示由系统设置决定；这里尽早显隐，避免等历史
-  // 加载完才「跳出来」。
+  // 「将本地md转换为HTML/PDF」按钮（在「编辑会话常用prompt」左侧）是否显示由系统设置
+  // 决定；这里尽早显隐并同步文案，避免等历史加载完才「跳出来」。
   {
-    const localPdfBtnEl = $("#localPdfConvertBtn");
-    if (localPdfBtnEl) {
-      const showLocalPdf = !(settings && settings.show_local_pdf_convert_button === false);
-      localPdfBtnEl.style.display = showLocalPdf ? "" : "none";
-    }
     const localMdBtnEl = $("#localMdConvertBtn");
     if (localMdBtnEl) {
       const showLocalMd = !(settings && settings.show_local_md_convert_button === false);
       localMdBtnEl.style.display = showLocalMd ? "" : "none";
     }
+    syncExportModeLabels();
   }
   if (settings) {
     const keyLabel = k => ({ enter: "Enter", shift_enter: "Shift+Enter", ctrl_enter: "Ctrl+Enter" })[k] || k;
@@ -3534,10 +3528,8 @@ async function renderChatView() {
       refreshCommonPromptUI();
     });
   }
-  // 「将本地PDF转换为md」「将本地md转换为HTML」按钮（位于「编辑会话常用prompt」左侧，
-  // PDF 按钮在 md 按钮左边）；显隐已在上面按设置处理。
-  const localPdfBtn = $("#localPdfConvertBtn");
-  if (localPdfBtn) localPdfBtn.onclick = () => convertLocalPdf(localPdfBtn);
+  // 「将本地md转换为HTML/PDF」按钮（位于「编辑会话常用prompt」左侧）；
+  // 显隐已在上面按设置处理。
   const localMdBtn = $("#localMdConvertBtn");
   if (localMdBtn) localMdBtn.onclick = () => convertLocalMd(localMdBtn);
   const delAllMsgBtn = $("#delAllMsgBtn");

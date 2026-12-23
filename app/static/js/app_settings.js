@@ -8,6 +8,7 @@
 async function openSettings() {
   let s;
   try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  const isPdfExport = s.export_pdf_instead_of_html === true;
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   mask.innerHTML = `
@@ -96,22 +97,22 @@ async function openSettings() {
       </div>
       <div class="settings-group">
         <div class="switch-row">
-          <span class="sw-label">🖨 ${t("转换 HTML")} <i class="info-icon">!<span class="tip">${t("开启后，浏览历史时每条助手回复下方会出现「转换 HTML」按钮，可将该回复转成可打印的 HTML 文件。")}</span></i></span>
+          <span class="sw-label"><span id="setExportHtmlTitle">🖨 ${isPdfExport ? t("转换 PDF") : t("转换 HTML")}</span> <i class="info-icon">!<span class="tip" id="setExportHtmlTip">${isPdfExport ? t("开启后，浏览历史时每条助手回复下方会出现「转换 PDF」按钮，可将该回复转成可打印的 PDF 文件。") : t("开启后，浏览历史时每条助手回复下方会出现「转换 HTML」按钮，可将该回复转成可打印的 HTML 文件。")}</span></i></span>
           <label class="toggle"><input type="checkbox" id="set_export_html" ${s.export_html ? "checked" : ""}><span class="track"></span></label>
         </div>
         <div id="exportHtmlFields" style="${(s.export_html || s.export_chain_html !== false) ? "" : "display:none;"}">
           <div class="switch-row">
-            <span class="sw-label">${t("HTML 输出路径")} <i class="info-icon">!<span class="tip">${t("生成 HTML 文件的输出目录（绝对路径）。")}</span></i></span>
+            <span class="sw-label"><span id="setExportPathTitle">${isPdfExport ? t("PDF输出路径") : t("HTML 输出路径")}</span> <i class="info-icon">!<span class="tip" id="setExportPathTip">${isPdfExport ? t("生成 PDF 文件的输出目录（绝对路径）。") : t("生成 HTML 文件的输出目录（绝对路径）。")}</span></i></span>
             <input type="text" id="set_export_html_path" value="${esc(s.export_html_path || "")}" placeholder="例如 C:\\Agent_WorkPlace\\html">
           </div>
         </div>
         <div class="switch-row">
-          <span class="sw-label">📄 ${t("显示转换本地md按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为HTML」按钮：点它可从本机选择一个 .md 文件，用上面的「HTML 转换配置表」把它转成可打印 HTML，并保存在该 md 文件同目录下（同名 .html；已存在时另存为带时间戳的文件）。")}</span></i></span>
+          <span class="sw-label">📄 ${t("显示转换本地md按钮")} <i class="info-icon">!<span class="tip" id="setLocalMdConvertTip">${isPdfExport ? t("开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为PDF」按钮：点它可从本机选择一个 .md 文件，用上面的「PDF转换配置表」把它转成可打印 PDF，并保存在该 md 文件同目录下（同名 .pdf；已存在时另存为带时间戳的文件）。") : t("开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为HTML」按钮：点它可从本机选择一个 .md 文件，用上面的「HTML 转换配置表」把它转成可打印 HTML，并保存在该 md 文件同目录下（同名 .html；已存在时另存为带时间戳的文件）。")}</span></i></span>
           <label class="toggle"><input type="checkbox" id="set_local_md_convert" ${s.show_local_md_convert_button !== false ? "checked" : ""}><span class="track"></span></label>
         </div>
         <div class="switch-row">
-          <span class="sw-label">📄 ${t("显示转换本地PDF按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话页「将本地md转换为HTML」左侧会出现「将本地PDF转换为md」按钮：点它可从本机选择一个 .pdf 文件，复用文件工具的 PDF→Markdown 转换（是否提取表格由「进阶设置 → 📄 PDF 表格提取」决定），并保存在该 PDF 文件同目录下（同名 .md；已存在时另存为带时间戳的文件）。")}</span></i></span>
-          <label class="toggle"><input type="checkbox" id="set_local_pdf_convert" ${s.show_local_pdf_convert_button !== false ? "checked" : ""}><span class="track"></span></label>
+          <span class="sw-label">📄 ${t("导出PDF而非HTML")} <i class="info-icon">!<span class="tip">${t("开启后，三个导出/转换入口仍使用现有的输出路径与转换配置表（原 config 项与已存的值都不变），但实际改为生成 PDF，相关界面文案也同步显示为 PDF；关闭后恢复导出 HTML。切换开关不会改动已保存的路径与配置表。")}</span></i></span>
+          <label class="toggle"><input type="checkbox" id="set_export_pdf_instead" ${isPdfExport ? "checked" : ""}><span class="track"></span></label>
         </div>
       </div>
       <div class="settings-group">
@@ -170,8 +171,8 @@ async function openSettings() {
         <button class="btn small" id="setAdvanced">${t("进阶设置")}</button>
         <button class="btn small" id="setColorsMenu">🎨 ${t("各式颜色设置")}</button>
         <button class="btn small" id="setChatIdentity">${t("聊天图标及称谓自定义")}</button>
-        <button class="btn small" id="setHtmlConfig" style="${(s.export_html || s.export_chain_html !== false || s.show_local_md_convert_button !== false) ? "" : "display:none;"}">${t("HTML 转换配置表")}</button>
-        <button class="btn small" id="setChainExport">🧾 ${t("导出消息链为HTML文件")}</button>
+        <button class="btn small" id="setHtmlConfig" style="${(s.export_html || s.export_chain_html !== false || s.show_local_md_convert_button !== false) ? "" : "display:none;"}">${isPdfExport ? t("PDF转换配置表") : t("HTML 转换配置表")}</button>
+        <button class="btn small" id="setChainExport">🧾 ${isPdfExport ? t("导出消息链为PDF文件") : t("导出消息链为HTML文件")}</button>
         <button class="btn small" id="setToolResultDisplay">${t("工具调用结果显示设置")}</button>
       </div>
       <div class="modal-actions" style="margin-top:10px;">
@@ -181,6 +182,28 @@ async function openSettings() {
       </div>
     </div>`;
   document.body.appendChild(mask);
+  // 「导出PDF而非HTML」只切换同组设置的标题/提示措辞（不碰路径、配置表的值）；
+  // 勾选期间即时更新，点取消则什么都不保存。
+  const syncExportModeSettingLabels = (pdf) => {
+    const setText = (sel, text) => {
+      const el = mask.querySelector(sel);
+      if (el) el.textContent = text;
+    };
+    setText("#setExportHtmlTitle", pdf ? `🖨 ${t("转换 PDF")}` : `🖨 ${t("转换 HTML")}`);
+    setText("#setExportHtmlTip", pdf
+      ? t("开启后，浏览历史时每条助手回复下方会出现「转换 PDF」按钮，可将该回复转成可打印的 PDF 文件。")
+      : t("开启后，浏览历史时每条助手回复下方会出现「转换 HTML」按钮，可将该回复转成可打印的 HTML 文件。"));
+    setText("#setExportPathTitle", pdf ? t("PDF输出路径") : t("HTML 输出路径"));
+    setText("#setExportPathTip", pdf ? t("生成 PDF 文件的输出目录（绝对路径）。") : t("生成 HTML 文件的输出目录（绝对路径）。"));
+    setText("#setLocalMdConvertTip", pdf
+      ? t("开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为PDF」按钮：点它可从本机选择一个 .md 文件，用上面的「PDF转换配置表」把它转成可打印 PDF，并保存在该 md 文件同目录下（同名 .pdf；已存在时另存为带时间戳的文件）。")
+      : t("开启后，会话页「编辑会话常用prompt」左侧会出现「将本地md转换为HTML」按钮：点它可从本机选择一个 .md 文件，用上面的「HTML 转换配置表」把它转成可打印 HTML，并保存在该 md 文件同目录下（同名 .html；已存在时另存为带时间戳的文件）。"));
+    setText("#setHtmlConfig", pdf ? t("PDF转换配置表") : t("HTML 转换配置表"));
+    setText("#setChainExport", pdf ? `🧾 ${t("导出消息链为PDF文件")}` : `🧾 ${t("导出消息链为HTML文件")}`);
+  };
+  mask.querySelector("#set_export_pdf_instead").addEventListener("change", (e) => {
+    syncExportModeSettingLabels(e.target.checked);
+  });
   mask.querySelector("#set_mem").addEventListener("change", e => { mask.querySelector("#set_memnum").disabled = !e.target.checked; });
   mask.querySelector("#set_sound").addEventListener("change", e => playSound(e.target.value));
   // 「HTML 转换配置表」同时服务「转换 HTML」（历史消息按钮）、「将本地md转换为HTML」与
@@ -269,8 +292,8 @@ async function openSettings() {
         render_user_message_math: mask.querySelector("#set_user_msg_math").checked,
         export_html: mask.querySelector("#set_export_html").checked,
         export_html_path: mask.querySelector("#set_export_html_path").value,
+        export_pdf_instead_of_html: mask.querySelector("#set_export_pdf_instead").checked,
         show_local_md_convert_button: mask.querySelector("#set_local_md_convert").checked,
-        show_local_pdf_convert_button: mask.querySelector("#set_local_pdf_convert").checked,
         export_md: mask.querySelector("#set_export_md").checked,
         export_md_path: mask.querySelector("#set_export_md_path").value,
         export_session_enabled: mask.querySelector("#set_export_session").checked,
@@ -286,6 +309,8 @@ async function openSettings() {
         proactive_summary_custom_percent: mask.querySelector("#set_summary_custom").checked,
       });
       mask.remove();
+      // 当前若在会话/快照页：顶部按钮与每条 AI 的导出按钮文案立即跟随新开关。
+      syncExportModeLabels();
       toast(t("设置已保存"));
     } catch (e) { toast(e.message, true); }
   };
@@ -1312,14 +1337,13 @@ async function openAllColorsSettings() {
 const HEAD_BTN_FG_DEFAULT = "#1f2937";
 const HEAD_BTN_BG_ALPHA = 0.12;
 const HEAD_BTN_COLOR_FIELDS = [
-  { key: "local-pdf-convert", icon: "📄", label: "将本地PDF转换为md" },
-  { key: "local-md-convert", icon: "🖨", label: "将本地md转换为HTML" },
+  { key: "local-md-convert", icon: "🖨", label: "将本地md转换为HTML", pdfLabel: "将本地md转换为PDF" },
   { key: "edit-session-prompt", icon: "📝", label: "编辑会话常用prompt" },
   { key: "memory-store", icon: "🧠", label: "查看/编辑记忆库" },
   { key: "del-all-msg", icon: "🗑️", label: "删除全部历史消息" },
   { key: "edit-mode", icon: "✏️", label: "进入编辑模式" },
   { key: "proactive-summary", icon: "📝", label: "主动全量总结" },
-  { key: "chain-export", icon: "🧾", label: "将消息链导出为连续HTML文件" },
+  { key: "chain-export", icon: "🧾", label: "将消息链导出为连续HTML文件", pdfLabel: "将消息链导出为连续PDF文件" },
   { key: "msg-dir", icon: "☰", label: "消息目录" },
   { key: "subgraph-sel", icon: "🔀", label: "主会话选择下拉" },
 ];
@@ -1352,9 +1376,10 @@ async function openHeadBtnColorSettings(back) {
   const chipStyle = (st) => `background:${st.bg ? browserColorTint(st.bg, HEAD_BTN_BG_ALPHA) : "#ffffff"};color:${st.fg}`;
   const rowHtml = (f) => {
     const st = state[f.key];
+    const label = exportPdfModeOn() && f.pdfLabel ? f.pdfLabel : f.label;
     return `<div class="head-btn-color-row${st.bg ? "" : " no-bg"}" data-key="${f.key}">
       <span class="head-btn-color-chip" style="${chipStyle(st)}">Aa</span>
-      <span class="head-btn-color-name">${f.icon} ${t(f.label)}</span>
+      <span class="head-btn-color-name">${f.icon} ${t(label)}</span>
       <span class="head-btn-color-fields">
         <label class="head-btn-color-field" title="${t("底色（会自动调淡成浅色）")}"><span>${t("底色")}</span><input type="color" data-field="bg" value="${st.bg || "#eef2ff"}"></label>
         <button type="button" class="btn small" data-act="bg-none" title="${t("无颜色（沿用现在的白底）")}" ${st.bg ? "" : "disabled"}>${t("无")}</button>
@@ -2228,6 +2253,7 @@ async function openHtmlConfigSettings() {
     cfg = r.config; defaults = r.defaults;
   } catch (e) { toast(e.message, true); return; }
   try { s = await getSettings(); } catch (e) { s = {}; }
+  const isPdfExport = s.export_pdf_instead_of_html === true;
   const mask = document.createElement("div");
   mask.className = "modal-mask";
 
@@ -2246,8 +2272,8 @@ async function openHtmlConfigSettings() {
 
   mask.innerHTML = `
     <div class="modal" style="width:520px;max-height:82vh;overflow:auto;" data-modal-key="htmlConfig">
-      <h3>🖨 ${t("HTML 转换配置表")}</h3>
-      <div class="muted" style="margin-bottom:4px;">${t("调整导出 HTML 的纸张、预览与配色。")}</div>
+      <h3>🖨 ${isPdfExport ? t("PDF转换配置表") : t("HTML 转换配置表")}</h3>
+      <div class="muted" style="margin-bottom:4px;">${isPdfExport ? t("调整导出 PDF 的纸张、预览与配色。") : t("调整导出 HTML 的纸张、预览与配色。")}</div>
       ${rows}
       <div class="modal-actions">
         <button class="btn" id="cfgReset">${t("恢复默认")}</button>
@@ -2288,6 +2314,7 @@ async function openHtmlConfigSettings() {
 async function openChainExportSettings() {
   let s;
   try { s = await getSettings(); } catch (e) { toast(e.message, true); return; }
+  const isPdfExport = s.export_pdf_instead_of_html === true;
   const clamp = (v, def) => {
     const n = parseInt(v, 10);
     return Number.isFinite(n) ? Math.min(50, Math.max(1, n)) : def;
@@ -2296,9 +2323,9 @@ async function openChainExportSettings() {
   mask.className = "modal-mask";
   mask.innerHTML = `
     <div class="modal" style="width:560px;" data-modal-key="chainExportSettings">
-      <h3>🧾 ${t("导出消息链为HTML文件")}</h3>
+      <h3>🧾 ${isPdfExport ? t("导出消息链为PDF文件") : t("导出消息链为HTML文件")}</h3>
       <div class="switch-row">
-        <span class="sw-label">${t("启用「导出消息链为HTML文件」")} <i class="info-icon">!<span class="tip">${t("开启后（默认），会话页顶部按钮区会出现「将消息链导出为连续HTML文件」按钮；分屏模式下左右两列各一个。关闭后按钮不再显示，已保存的消息与设置不受影响。")}</span></i></span>
+        <span class="sw-label">${isPdfExport ? t("启用「导出消息链为PDF文件」") : t("启用「导出消息链为HTML文件」")} <i class="info-icon">!<span class="tip">${isPdfExport ? t("开启后（默认），会话页顶部按钮区会出现「将消息链导出为连续PDF文件」按钮；分屏模式下左右两列各一个。关闭后按钮不再显示，已保存的消息与设置不受影响。") : t("开启后（默认），会话页顶部按钮区会出现「将消息链导出为连续HTML文件」按钮；分屏模式下左右两列各一个。关闭后按钮不再显示，已保存的消息与设置不受影响。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="chainSetEnabled" ${s.export_chain_html !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
       <div id="chainSetFields" style="${s.export_chain_html !== false ? "" : "display:none;"}">
@@ -2311,7 +2338,7 @@ async function openChainExportSettings() {
           <span class="sw-label">${t("AIMessage 显示行数")} <i class="info-icon">!<span class="tip">${t("导出浮层里每条 AI 回复正文（AIMessage 的 text 内容，不含思考与工具调用）默认显示的行数（1~50，默认 5）。超出的内容在最后一行末尾显示省略号。")}</span></i></span>
           <span class="sw-inline"><input type="number" id="chainSetAiLines" min="1" max="50" step="1" value="${clamp(s.chain_export_ai_lines, 5)}"></span>
         </div>
-        <div class="muted" style="margin:10px 0 0;line-height:1.65;">${t("导出时使用系统设置里的「HTML 输出路径」与「HTML 转换配置表」：用户消息以引用块（含聊天称谓标题）融入 AI 回复之间，连续排版、不强制分页，尽量节约纸张。输出路径为空时无法导出。")}</div>
+        <div class="muted" style="margin:10px 0 0;line-height:1.65;">${isPdfExport ? t("导出时使用系统设置里的「PDF输出路径」与「PDF转换配置表」：用户消息以引用块（含聊天称谓标题）融入 AI 回复之间，连续排版、不强制分页，尽量节约纸张。输出路径为空时无法导出。") : t("导出时使用系统设置里的「HTML 输出路径」与「HTML 转换配置表」：用户消息以引用块（含聊天称谓标题）融入 AI 回复之间，连续排版、不强制分页，尽量节约纸张。输出路径为空时无法导出。")}</div>
       </div>
       <div class="modal-actions">
         <button class="btn" id="chainSetCancel">${t("返回")}</button>

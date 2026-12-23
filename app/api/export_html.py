@@ -1,8 +1,9 @@
-"""HTML 导出（md2print）REST API。
+"""HTML / PDF 导出（md2print）REST API（格式由 settings.export_pdf_instead_of_html 决定）。
 
 - GET  /api/export-html-config                    返回有效配置表（默认值合并用户设置）
 - POST /api/agents/{agent_id}/threads/{thread_id}/export-html
-      把一段 Markdown 正文转换为独立 HTML 文件，写入系统设置里的「HTML 输出路径」。
+      把一段 Markdown 正文先转成 HTML，按开关写 .html 或经无头浏览器打印成 .pdf；
+      输出目录仍是系统设置里的 export_html_path（HTML 模式下显示为「HTML 输出路径」）。
 - GET  /api/agents/{agent_id}/threads/{thread_id}/message-chain
       返回「消息链」结构（HumanMessage + 其后的 AIMessage 正文），供选块浮层展示。
 - POST /api/agents/{agent_id}/threads/{thread_id}/export-chain-html
@@ -25,6 +26,7 @@ from pydantic import BaseModel, Field
 from app.config.settings import load_settings
 from app.deps import chat_manager, config_store
 from app.services import snapshot as snapshot_service
+from app.services.html_to_pdf import HtmlToPdfError, html_to_pdf
 from app.services.message_chain import build_chain_html, build_message_chain
 from app.services.messages_json import dict_to_message
 from md2print import DEFAULT_CONFIG, _deep_merge, markdown_to_html
@@ -48,6 +50,52 @@ class ChainExportRequest(BaseModel):
     blocks: list[ChainExportBlock] = Field(default_factory=list)
 
 
+def _export_pdf_mode(settings) -> bool:
+    """同一个「导出PDF而非HTML」开关，决定三种导出的实际产物格式与提示文案。"""
+    return bool(getattr(settings, "export_pdf_instead_of_html", False))
+
+
+def _export_mode_label(settings) -> str:
+    return "PDF" if _export_pdf_mode(settings) else "HTML"
+
+
+def _export_path_label(settings) -> str:
+    """输出路径这一项的名字；HTML 模式保持原有「HTML 输出路径」文案不变。"""
+    return "PDF输出路径" if _export_pdf_mode(settings) else "HTML 输出路径"
+
+
+def _unique_out_path(out_dir: Path, stem: str, ext: str) -> Path:
+    """输出文件同名的极端情况（同一微秒）追加 _2、_3…，绝不覆盖已有文件。"""
+    candidate = out_dir / f"{stem}.{ext}"
+    index = 2
+    while candidate.exists():
+        candidate = out_dir / f"{stem}_{index}.{ext}"
+        index += 1
+    return candidate
+
+
+def _write_exported_document(html_str: str, out_dir: Path, stem: str, settings) -> tuple[Path, str]:
+    """按开关把已生成好的 HTML 字符串落成 .html，或经无头浏览器打印成 .pdf。
+
+    两种格式共用同一套 stem 命名；PDF 模式下 HTML 只在内存中，不落临时 HTML 文件。
+    """
+    fmt = "pdf" if _export_pdf_mode(settings) else "html"
+    out_path = _unique_out_path(out_dir, stem, fmt)
+    if fmt == "pdf":
+        try:
+            html_to_pdf(html_str, out_path, footer_label=out_path.stem)
+        except HtmlToPdfError as e:
+            raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+    else:
+        try:
+            out_path.write_text(html_str, encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"写入 HTML 文件失败：{e}") from e
+    return out_path, fmt
+
+
 @router.get("/api/export-html-config")
 def get_export_html_config():
     """返回 md2print 的有效配置表（默认值深合并用户已保存的覆盖项）与原始默认值。"""
@@ -62,9 +110,15 @@ def get_export_html_config():
 def export_html(agent_id: str, thread_id: str, body: ExportHtmlRequest):
     settings = load_settings(config_store._dir)
     if not settings.export_html:
-        raise HTTPException(status_code=400, detail="HTML 转换未开启，请先在系统设置里开启")
+        raise HTTPException(
+            status_code=400,
+            detail=f"{_export_mode_label(settings)} 转换未开启，请先在系统设置里开启",
+        )
     if not settings.export_html_path:
-        raise HTTPException(status_code=400, detail="请先在系统设置里填写 HTML 输出路径")
+        raise HTTPException(
+            status_code=400,
+            detail=f"请先在系统设置里填写 {_export_path_label(settings)}",
+        )
 
     markdown = (body.markdown or "").strip()
     if not markdown:
@@ -78,11 +132,11 @@ def export_html(agent_id: str, thread_id: str, body: ExportHtmlRequest):
 
     safe_tid = re.sub(r"[^\w\-]+", "_", thread_id).strip("_") or "thread"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    out_path = out_dir / f"{safe_tid}_{ts}.html"
+    stem = f"{safe_tid}_{ts}"
 
     html_str = markdown_to_html(markdown, title=thread_id, config=settings.export_html_config or {})
-    out_path.write_text(html_str, encoding="utf-8")
-    return {"path": str(out_path)}
+    out_path, fmt = _write_exported_document(html_str, out_dir, stem, settings)
+    return {"path": str(out_path), "format": fmt}
 
 
 @router.get("/api/agents/{agent_id}/threads/{thread_id}/message-chain")
@@ -147,10 +201,13 @@ def _chain_export_settings():
     if not settings.export_chain_html:
         raise HTTPException(
             status_code=400,
-            detail="「导出消息链为HTML文件」未开启，请先在系统设置里开启",
+            detail=f"「导出消息链为{_export_mode_label(settings)}文件」未开启，请先在系统设置里开启",
         )
     if not settings.export_html_path:
-        raise HTTPException(status_code=400, detail="请先在系统设置里填写 HTML 输出路径")
+        raise HTTPException(
+            status_code=400,
+            detail=f"请先在系统设置里填写 {_export_path_label(settings)}",
+        )
     return settings
 
 
@@ -174,9 +231,9 @@ def _write_chain_html(settings, base_name: str, title: str, blocks) -> dict:
 
     safe = re.sub(r"[^\w\-]+", "_", base_name).strip("_") or "thread"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    out_path = out_dir / f"{safe}_chain_{ts}.html"
-    out_path.write_text(html_str, encoding="utf-8")
-    return {"path": str(out_path)}
+    stem = f"{safe}_chain_{ts}"
+    out_path, fmt = _write_exported_document(html_str, out_dir, stem, settings)
+    return {"path": str(out_path), "format": fmt}
 
 
 @router.post("/api/agents/{agent_id}/threads/{thread_id}/export-md")

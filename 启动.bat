@@ -2,6 +2,10 @@
 setlocal
 cd /d "%~dp0"
 
+rem A parent process may still carry PyInstaller onefile variables that point to a
+rem stale _MEI directory. Reset them before launching so the new exe extracts fresh.
+set "PYINSTALLER_RESET_ENVIRONMENT=1"
+
 rem Self-heal: some downloaders / cloud-drive clients / sandbox extractors mark the
 rem folder as Windows "Low" integrity, which is inherited by every file. Executables
 rem then run at Low integrity and cannot write to %TEMP% / %LOCALAPPDATA%, so the

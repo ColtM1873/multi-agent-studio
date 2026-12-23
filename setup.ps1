@@ -626,8 +626,13 @@ try {
     $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
     if ((& $icacls $PSScriptRoot 2>$null | Out-String) -match 'Mandatory Label\\Low') {
         Write-Host '       检测到项目文件夹为「低完整性」，正在修复...'
-        & $icacls $PSScriptRoot /setintegritylevel (OI)(CI)M /T /C | Out-Null
-        Write-Host '       已重置为「中完整性」。'
+        # 注意：PowerShell 里括号参数必须加引号，否则 (OI) 会被当成命令执行、icacls 实际没改到任何标签。
+        & $icacls $PSScriptRoot /setintegritylevel '(OI)(CI)M' /T /C | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "       [警告] 完整性标签修复失败（icacls 退出码 $LASTEXITCODE）。"
+        } else {
+            Write-Host '       已重置为「中完整性」。'
+        }
     }
 } catch {
     Write-Host "       [警告] 完整性标签检查/修复失败：$($_.Exception.Message)"

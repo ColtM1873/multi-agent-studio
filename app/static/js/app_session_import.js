@@ -735,13 +735,19 @@ function utf8ToB64(s) {
   return btoa(bin);
 }
 
-async function exportHtml(markdown) {
+async function exportHtml(markdown, btn) {
+  const original = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = `⏳ ${t("导出中…")}`; }
   try {
     const r = await api(`/api/agents/${encodeURIComponent(S.agentId)}/threads/${encodeURIComponent(S.threadId)}/export-html`, {
       method: "POST", body: JSON.stringify({ markdown }),
     });
-    toast(`${t("已生成 HTML")}：${r.path}`);
+    const isPdf = r && r.format ? r.format === "pdf" : exportPdfModeOn();
+    toast(`${isPdf ? t("已生成 PDF") : t("已生成 HTML")}：${r.path}`);
   } catch (e) { toast(e.message, true); }
+  finally {
+    if (btn) { btn.disabled = false; btn.textContent = exportAiButtonLabel() || original; }
+  }
 }
 
 async function exportMd(markdown) {
@@ -753,40 +759,25 @@ async function exportMd(markdown) {
   } catch (e) { toast(e.message, true); }
 }
 
-// 「将本地md转换为HTML」：后端弹 Windows 文件选择窗口，选中后把该 md 转成可打印 HTML，
-// 写在其同目录下（同名 .html；已存在时另存为带时间戳的文件，不覆盖）。配置复用
-// 系统设置里的「HTML 转换配置表」。对话框是阻塞的，等待期间按钮置灰并给出提示。
+// 「将本地md转换为HTML/PDF」：后端弹 Windows 文件选择窗口，选中后按当前导出格式把该
+// md 转成可打印 HTML 或 PDF，写在其同目录下（同名 .html/.pdf；已存在时另存为带时间戳
+// 的文件，不覆盖）。配置复用系统设置里的「HTML/PDF转换配置表」。对话框是阻塞的，
+// 等待期间按钮置灰并给出提示。
 async function convertLocalMd(btn) {
   const original = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = `⏳ ${t("请选择 Markdown 文件…")}`; }
   try {
     const r = await api("/api/convert-local-md", {
       method: "POST",
-      body: JSON.stringify({ title: t("选择要转换为 HTML 的 Markdown 文件") }),
+      body: JSON.stringify({
+        title: exportPdfModeOn()
+          ? t("选择要转换为 PDF 的 Markdown 文件")
+          : t("选择要转换为 HTML 的 Markdown 文件"),
+      }),
     });
     if (r && r.canceled) { toast(t("已取消")); return; }
-    toast(`${t("已生成 HTML")}：${r.path}`);
-  } catch (e) {
-    toast(e.message, true);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = original; }
-  }
-}
-
-// 「将本地PDF转换为md」：后端弹 Windows 文件选择窗口，选中后用文件工具的 PDF → Markdown
-// 转换（是否提取表格由「进阶设置 → 📄 PDF 表格提取」决定）把该 PDF 转成 Markdown，写在
-// 其同目录下（同名 .md；已存在时另存为带时间戳的文件，不覆盖）。对话框是阻塞的，等待期间
-// 按钮置灰并给出提示。
-async function convertLocalPdf(btn) {
-  const original = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = `⏳ ${t("请选择 PDF 文件…")}`; }
-  try {
-    const r = await api("/api/convert-local-pdf", {
-      method: "POST",
-      body: JSON.stringify({ title: t("选择要转换为 Markdown 的 PDF 文件") }),
-    });
-    if (r && r.canceled) { toast(t("已取消")); return; }
-    toast(`${t("已生成 md 文件")}：${r.path}`);
+    const isPdf = r && r.format ? r.format === "pdf" : exportPdfModeOn();
+    toast(`${isPdf ? t("已生成 PDF") : t("已生成 HTML")}：${r.path}`);
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -809,8 +800,8 @@ function injectExportButtons(rootEl) {
       const btn = document.createElement("button");
       btn.className = "btn small export-html-btn";
       btn.type = "button";
-      btn.textContent = `🖨 ${t("转换 HTML")}`;
-      btn.onclick = () => exportHtml(b64ToUtf8(block.dataset.mdB64));
+      btn.textContent = exportAiButtonLabel();
+      btn.onclick = () => exportHtml(b64ToUtf8(block.dataset.mdB64), btn);
       wrap.appendChild(btn);
     }
     if (showMd) {

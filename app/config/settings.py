@@ -165,6 +165,11 @@ class Settings(BaseModel):
     export_html: bool = True
     export_html_path: str = ""
     export_html_config: dict = {}
+    # 导出 PDF 而非 HTML：默认关闭。开启后，上面三项 HTML 导出配置与下面的消息链 /
+    # 本地 md 导出配置**全部照旧共用、字段名与取值都不变**，只是三个导出入口改为
+    # 把内存里的 HTML 交给本机 Chrome/Edge 打印成 PDF 落盘，界面文案同步显示为 PDF。
+    # 纯前端显示 + 导出行为开关，不参与图编译，无需 invalidate_all。
+    export_pdf_instead_of_html: bool = False
     # 「导出消息链为连续 HTML 文件」：默认开启。开启后，会话页顶部按钮区出现
     # 「将消息链导出为连续HTML文件」按钮（分屏模式下左右两列各一个）；点开浮层后可
     # 勾选消息块，用上面的 export_html_path / export_html_config 生成一份连续排版的
@@ -179,11 +184,10 @@ class Settings(BaseModel):
     # 套用上面的 export_html_config 转成 HTML，写在该 md 文件同目录下）。
     # 纯前端显示开关，不参与图编译，无需 invalidate_all。默认开启。
     show_local_md_convert_button: bool = True
-    # 会话页是否显示「将本地PDF转换为md」按钮（用系统文件选择窗口挑一个本地 PDF，
-    # 复用文件工具的 PDF→Markdown 转换，套用进阶设置里的 `pdf_table_extraction`
-    # 决定是否提取表格；转换结果写在该 PDF 文件同目录下，同名 .md 已存在时加时间戳另存）。
-    # 纯前端显示开关，不参与图编译，无需 invalidate_all。默认开启。
-    show_local_pdf_convert_button: bool = True
+    # 本地 PDF→md 功能已停用：开关从设置界面移除、按钮不再显示。
+    # 该字段只保留以兼容旧 settings.json 的读取；校验器强制它永远为 False，
+    # 旧配置或请求里残留的 true 都不生效（见 _force_disable_local_pdf_convert）。
+    show_local_pdf_convert_button: bool = False
     # MD 导出：默认开启；输出路径为空时需先在设置里填写
     export_md: bool = True
     export_md_path: str = ""
@@ -470,6 +474,12 @@ class Settings(BaseModel):
         except (TypeError, ValueError):
             return default
         return max(1, min(50, n))
+
+    @field_validator("show_local_pdf_convert_button", mode="before")
+    @classmethod
+    def _force_disable_local_pdf_convert(cls, value):
+        """本地 PDF→md 功能已停用：旧配置或请求里传任何值都强制为 False。"""
+        return False
 
 
 def settings_path(config_dir: Path | str) -> Path:

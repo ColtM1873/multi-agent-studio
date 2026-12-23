@@ -1,4 +1,4 @@
-"""把「本地任意 Markdown 文件」转换为可打印 HTML（复用 md2print 与系统设置）。
+"""把「本地任意 Markdown 文件」转换为可打印 HTML / PDF（复用 md2print 与系统设置）。
 
 会话页「编辑会话常用prompt」左侧的「将本地md转换为HTML」按钮走这里：
 
@@ -7,8 +7,9 @@
 2. 读取该 md 文件原文（UTF-8 / 带 BOM / GB18030 兜底）；
 3. 用 `md2print` + 系统设置里的「HTML 转换配置表」（`settings.export_html_config`，
    与「转换 HTML」按钮共用同一份配置，默认值深合并）转成可打印 HTML；
-4. 写回**该 md 文件所在目录**：优先 `<同名>.html`；若同名文件已存在，则追加时间戳
-   另存（绝不覆盖用户已有文件）。
+4. 写回**该 md 文件所在目录**：按设置 `export_pdf_instead_of_html` 决定格式——
+   关闭时写 `<同名>.html`；开启时把内存里的 HTML 经无头 Chrome/Edge 打印成 `<同名>.pdf`
+   （不落临时 HTML），PDF 同名已存在则追加时间戳另存（绝不覆盖用户已有文件）。
 
 要点：
 
@@ -30,6 +31,7 @@ from pydantic import BaseModel
 from app.config.settings import load_settings
 from app.deps import config_store
 from app.services import win_file_dialog
+from app.services.html_to_pdf import HtmlToPdfError, html_to_pdf
 from md2print import markdown_to_html
 
 router = APIRouter(tags=["local-md"])
@@ -66,27 +68,39 @@ def _read_markdown_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _target_html_path(md_path: Path) -> Path:
-    """输出路径：同目录同名 .html；已存在则追加时间戳另存，绝不覆盖。"""
-    candidate = md_path.with_suffix(".html")
+def _target_doc_path(md_path: Path, ext: str) -> Path:
+    """输出路径：同目录同名；已存在则追加时间戳另存，绝不覆盖。"""
+    candidate = md_path.with_suffix(ext)
     if not candidate.exists():
         return candidate
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    candidate = md_path.with_name(f"{md_path.stem}_{stamp}.html")
+    candidate = md_path.with_name(f"{md_path.stem}_{stamp}{ext}")
     index = 2
     while candidate.exists():
-        candidate = md_path.with_name(f"{md_path.stem}_{stamp}_{index}.html")
+        candidate = md_path.with_name(f"{md_path.stem}_{stamp}_{index}{ext}")
         index += 1
     return candidate
+
+
+def _target_html_path(md_path: Path) -> Path:
+    """HTML 模式输出路径：同目录同名 .html；已存在则追加时间戳另存，绝不覆盖。"""
+    return _target_doc_path(md_path, ".html")
+
+
+def _target_pdf_path(md_path: Path) -> Path:
+    """PDF 模式输出路径：同目录同名 .pdf；已存在则追加时间戳另存，绝不覆盖。"""
+    return _target_doc_path(md_path, ".pdf")
 
 
 @router.post("/api/convert-local-md")
 def convert_local_md(body: ConvertLocalMdRequest | None = None):
     settings = load_settings(config_store._dir)
+    pdf_mode = bool(getattr(settings, "export_pdf_instead_of_html", False))
+    fmt = "PDF" if pdf_mode else "HTML"
     if not settings.show_local_md_convert_button:
         raise HTTPException(
             status_code=400,
-            detail="「将本地md转换为HTML」功能未开启，请先在系统设置里开启",
+            detail=f"「将本地md转换为{fmt}」功能未开启，请先在系统设置里开启",
         )
     if not win_file_dialog.supported():
         raise HTTPException(
@@ -129,7 +143,7 @@ def convert_local_md(body: ConvertLocalMdRequest | None = None):
     if not markdown.strip():
         raise HTTPException(status_code=400, detail="该文件内容为空，无法转换")
 
-    out_path = _target_html_path(md_path)
+    out_path = _target_pdf_path(md_path) if pdf_mode else _target_html_path(md_path)
     try:
         html_str = markdown_to_html(
             markdown,
@@ -137,13 +151,21 @@ def convert_local_md(body: ConvertLocalMdRequest | None = None):
             config=settings.export_html_config or {},
         )
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"转换为 HTML 失败：{e}")
-    try:
-        out_path.write_text(html_str, encoding="utf-8")
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(
-            status_code=400,
-            detail=f"无法在 md 文件所在目录写入 HTML（目录可能只读或没有权限）：{e}",
-        )
+        raise HTTPException(status_code=500, detail=f"转换为 {fmt} 失败：{e}")
+    if pdf_mode:
+        try:
+            html_to_pdf(html_str, out_path, footer_label=out_path.stem)
+        except HtmlToPdfError as e:
+            raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+    else:
+        try:
+            out_path.write_text(html_str, encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400,
+                detail=f"无法在 md 文件所在目录写入 HTML（目录可能只读或没有权限）：{e}",
+            )
 
-    return {"canceled": False, "path": str(out_path), "source": str(md_path)}
+    return {"canceled": False, "path": str(out_path), "source": str(md_path), "format": fmt.lower()}

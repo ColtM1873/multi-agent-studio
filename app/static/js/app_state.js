@@ -14,6 +14,52 @@ let statusMode = "idle";
 let currentReplyEl = null;
 let editorDirty = false;
 let settingsCache = null;
+
+/* ===== 导出 PDF 模式 =====
+   同一个开关决定导出/转换入口产出 HTML 还是 PDF；配置仍是 export_html_* 那一套，
+   字段名与值都不变，这里只负责切换界面文案。 */
+function exportPdfModeOn() {
+  return !!(settingsCache && settingsCache.export_pdf_instead_of_html === true);
+}
+function exportLocalMdButtonLabel() {
+  return exportPdfModeOn() ? `🖨 ${t("将本地md转换为PDF")}` : `🖨 ${t("将本地md转换为HTML")}`;
+}
+function exportLocalMdButtonTitle() {
+  return exportPdfModeOn()
+    ? t("选择一个本地 .md 文件，用系统设置里的「PDF转换配置表」把它转成可打印 PDF，保存在该 md 文件所在目录（同名 .pdf；已存在时另存为带时间戳的文件）。")
+    : t("选择一个本地 .md 文件，用系统设置里的「HTML 转换配置表」把它转成可打印 HTML，保存在该 md 文件所在目录（同名 .html；已存在时另存为带时间戳的文件）。");
+}
+function exportChainButtonLabel() {
+  return exportPdfModeOn() ? `🧾 ${t("将消息链导出为连续PDF文件")}` : `🧾 ${t("将消息链导出为连续HTML文件")}`;
+}
+function exportChainButtonTitle(scope) {
+  const isSnapshot = scope === "snapshot";
+  if (exportPdfModeOn()) {
+    return isSnapshot
+      ? t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 PDF 文件；点开后勾选要导出的消息块。")
+      : t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 PDF 文件；点开后勾选要导出的消息块。");
+  }
+  return isSnapshot
+    ? t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")
+    : t("把本次会话的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。");
+}
+function exportAiButtonLabel() {
+  return exportPdfModeOn() ? `🖨 ${t("转换 PDF")}` : `🖨 ${t("转换 HTML")}`;
+}
+/* 设置保存后让当前界面的顶部按钮 / 每条 AI 回复的按钮即时换成对应文案。 */
+function syncExportModeLabels() {
+  const localBtn = $("#localMdConvertBtn");
+  if (localBtn) {
+    localBtn.textContent = exportLocalMdButtonLabel();
+    localBtn.title = exportLocalMdButtonTitle();
+  }
+  $$("#chainExportBtn, #refChainExportBtn").forEach((btn) => {
+    btn.textContent = exportChainButtonLabel();
+    btn.title = exportChainButtonTitle(btn.dataset.exportTitleScope === "snapshot" ? "snapshot" : "chat");
+  });
+  $$(".export-html-btn").forEach((btn) => { btn.textContent = exportAiButtonLabel(); });
+}
+
 let pgConnMode = "split";
 let pinned = localStorage.getItem("pin-follow") === "1";
 

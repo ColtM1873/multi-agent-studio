@@ -124,7 +124,7 @@ async function renderSnapshotView() {
         <span class="zoom-btn" id="zoomIn" title="${t("正文字号增大")}">+</span>
         <span class="zoom-pct" id="zoomPct"></span>
       </div>
-      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" style="${(settingsCache && settingsCache.export_chain_html === false) ? "display:none;" : ""}" title="${t("把本次快照的消息链（用户消息 + AI 回复正文，不含思考与工具调用）导出成一个连续排版的 HTML 文件；点开后勾选要导出的消息块。")}">🧾 ${t("将消息链导出为连续HTML文件")}</button>
+      <button class="btn small" id="chainExportBtn" data-head-btn="chain-export" data-export-title-scope="snapshot" style="${(settingsCache && settingsCache.export_chain_html === false) ? "display:none;" : ""}" title="${exportChainButtonTitle("snapshot")}">${exportChainButtonLabel()}</button>
       <button class="btn small" id="msgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
       <select id="subgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;"><option value="">${t("主会话")}</option></select>
       </div>
@@ -425,4 +425,3 @@ function restorePaneAnchor(pane, anchor) {
   if (best == null) best = expected;
   pane.scrollTop = Math.max(0, Math.min(best, maxScroll));
 }
-

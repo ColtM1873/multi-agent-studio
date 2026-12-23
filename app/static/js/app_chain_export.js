@@ -124,6 +124,7 @@ async function openChainExportPicker(opts) {
 
   let st = settingsCache;
   try { st = await getSettings(); } catch (e) { st = st || {}; }
+  const pdfMode = exportPdfModeOn();
   const humanLines = chainExportClampLines(st.chain_export_human_lines, 3);
   const aiLines = chainExportClampLines(st.chain_export_ai_lines, 5);
   const labels = chatIdentity();
@@ -132,14 +133,14 @@ async function openChainExportPicker(opts) {
   mask.className = "modal-mask";
   mask.innerHTML = `
     <div class="modal chain-pick-modal" data-modal-key="chainExport">
-      <h3>🧾 ${t("将消息链导出为连续HTML文件")}</h3>
+      <h3>🧾 ${pdfMode ? t("将消息链导出为连续PDF文件") : t("将消息链导出为连续HTML文件")}</h3>
       <div class="muted chain-pick-sub">${t("勾选要导出的消息块：每条用户消息与其后的 AI 回复正文为一个消息块；只有一个 AI 回复时整块点击即可选中，有多个 AI 回复时外框/用户消息区域控制整块、内部各条 AI 可单独勾选（每块至少保留一条）。")}</div>
       <div class="chain-pick-list" id="chainPickList">${blocks.map((b, i) => chainExportBlockHTML(b, i, humanLines, aiLines, labels)).join("")}</div>
       <div class="modal-actions chain-pick-actions">
         <button class="btn small" id="chainPickAll" type="button">${t("全选")}</button>
         <button class="btn small" id="chainPickNone" type="button">${t("清空选择")}</button>
         <button class="btn" id="chainPickCancel" type="button">${t("取消")}</button>
-        <button class="btn primary" id="chainPickExport" type="button">${t("导出HTML")}</button>
+        <button class="btn primary" id="chainPickExport" type="button">${pdfMode ? t("导出PDF") : t("导出HTML")}</button>
       </div>
     </div>`;
   document.body.appendChild(mask);
@@ -236,7 +237,7 @@ async function openChainExportPicker(opts) {
     exportBtn.textContent = `⏳ ${t("导出中…")}`;
     try {
       const path = await o.exportPayload(payloadBlocks, o.title || "");
-      toast(`${t("已生成 HTML")}：${path}`);
+      toast(`${pdfMode ? t("已生成 PDF") : t("已生成 HTML")}：${path}`);
       close();
     } catch (e) {
       toast(e.message, true);
@@ -327,4 +328,3 @@ function collectPgConn() {
   const s = $("#f_suffix");
   return { ok: true, prefix: $("#f_prefix").value, suffix: s ? s.value || "" : "" };
 }
-
