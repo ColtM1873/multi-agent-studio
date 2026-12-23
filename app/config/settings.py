@@ -170,6 +170,10 @@ class Settings(BaseModel):
     # 把内存里的 HTML 交给本机 Chrome/Edge 打印成 PDF 落盘，界面文案同步显示为 PDF。
     # 纯前端显示 + 导出行为开关，不参与图编译，无需 invalidate_all。
     export_pdf_instead_of_html: bool = False
+    # 直接打印（会话页 Ctrl+P 后点击 AI 回复）：浏览器打印预览打开后，
+    # 是否继续点击浏览器自带的「使用系统对话框打印」入口。纯前端接线 +
+    # 后端直印流程读取，不参与图编译，无需 invalidate_all。默认关闭。
+    direct_print_auto_system_dialog: bool = False
     # 「导出消息链为连续 HTML 文件」：默认开启。开启后，会话页顶部按钮区出现
     # 「将消息链导出为连续HTML文件」按钮（分屏模式下左右两列各一个）；点开浮层后可
     # 勾选消息块，用上面的 export_html_path / export_html_config 生成一份连续排版的

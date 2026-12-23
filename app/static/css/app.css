@@ -353,6 +353,37 @@ html[data-style-danger="solid"] .card-btn-danger:hover { filter: brightness(.92)
 .split-head.stacked > .split-head-left { display: flex; flex: 0 0 100%; width: auto; max-width: none; }
 .split-head.stacked > .split-head-right { flex: 1 1 100%; }
 .split-head.stacked .chat-head-session { flex: 0 0 100%; width: auto; max-width: none; min-width: 0; }
+
+/* ── 直接打印候选模式提示条（只在 Ctrl+P 候选模式下显示）──────────
+   用户确认的配色：外框 #16a34a 虚线 + 极浅的绿色底色；提示条使用同一
+   绿色家族，避免与主界面的靛蓝主色抢注意力。 */
+.direct-print-hint {
+  display: none;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 18px;
+  background: #f0fdf4;
+  border-bottom: 1px solid #bbf7d0;
+  color: #166534;
+  font-size: 13px;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+.chat-view.print-candidate .direct-print-hint { display: flex; }
+.direct-print-hint-text { min-width: 0; }
+.direct-print-hint-keys {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 1px 9px;
+  border: 1px solid #bbf7d0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .78);
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .chat-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .history-pane { flex: 1; overflow: auto; padding: 18px 22px; position: relative; }
 .input-pane {
@@ -965,6 +996,20 @@ html.pair-bold-input .edit-highlight .pair-sym {
 /* 助手消息块：边线同样由设置控制；12px 内缩与工具结果块一致。
    历史渲染与编辑态原本写在内联 style 里，现统一交给 CSS，改颜色/开关只需改变量。 */
 .ai-msg-block { border-left: 3px solid var(--assistant-msg-line-color, transparent); padding-left: 12px; }
+/* 直接打印候选模式：只有鼠标所在的那一条 AI 回复出现绿色虚线框和浅绿底。
+   用 :hover 而不是给所有块加 class，确保同一时刻绝不会有两条同时高亮；
+   outline 不占布局，避免悬停时文字跳动。 */
+.chat-view.print-candidate .history-pane .ai-msg-block[data-md-b64] {
+  cursor: pointer;
+  transition: background-color .14s ease;
+}
+.chat-view.print-candidate .history-pane .ai-msg-block[data-md-b64] * { cursor: pointer; }
+.chat-view.print-candidate .history-pane .ai-msg-block[data-md-b64]:hover {
+  outline: 2px dashed #16a34a;
+  outline-offset: 5px;
+  border-radius: 10px;
+  background-color: rgba(22, 163, 74, .07);
+}
 /* 工具结果块：历史/快照/编辑态是 <details>，流式是 div；统一留出与助手消息相同的距离。
    开启「工具消息侧边线条」后显示线条颜色，关闭时透明但仍占位。 */
 .tool-msg-block { border-left: 3px solid var(--tool-msg-line-color, transparent); padding-left: 12px; }

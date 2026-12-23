@@ -110,9 +110,10 @@ def _load_history_settings(config_dir) -> dict:
         "tool_result_full": settings.tool_result_history_full,
         "tool_result_max_lines": settings.tool_result_history_max_lines,
         "tool_result_max_chars": settings.tool_result_history_max_chars,
-        # export_html 参数控制「是否在 .ai-msg-block 埋 data-md-b64 原文」，
-        # 供前端「转换 HTML / 导出 md 文件」两个按钮共用，任一开启即埋。
-        "export_html": settings.export_html or settings.export_md,
+        # export_html 参数的真实语义是「是否在 .ai-msg-block 埋 data-md-b64 原文」。
+        # 会话历史始终保留这份助手正文原文：Ctrl+P 直接打印不依赖任何导出
+        # 开关，而「转换 HTML / 导出 md 文件」按钮的显隐仍由各自开关决定。
+        "export_html": True,
         # 聊天界面「图标及称谓自定义」（历史由后端渲染，故必须从这里传入）
         "labels": settings.chat_identity(),
     }

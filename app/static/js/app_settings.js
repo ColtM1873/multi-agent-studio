@@ -786,6 +786,11 @@ async function openAdvancedSettings() {
         <span class="sw-label">✏️ ${t("显示重命名按钮")} <i class="info-icon">!<span class="tip">${t("开启后，会话列表里每个会话的「隐藏」按钮左侧会显示「重命名」按钮，可修改该会话的显示名称；显示名称由后端单独保存，不会改动实际 thread 名与历史数据，导出/导入时会一并携带。关闭后该按钮不再显示（已改好的显示名称仍然保留）。")}</span></i></span>
         <label class="toggle"><input type="checkbox" id="adv_thread_rename" ${s.show_thread_rename_button !== false ? "checked" : ""}><span class="track"></span></label>
       </div>
+      <div class="muted" style="margin:10px 0 2px;">${t("直接打印")}</div>
+      <div class="switch-row">
+        <span class="sw-label">🖨 ${t("自动调用系统对话框打印")} <i class="info-icon">!<span class="tip">${t("开启后，使用 Ctrl+P 直接打印、浏览器打印窗口出现时，会继续点击浏览器里的「使用系统对话框打印」入口；关闭时只打开浏览器打印窗口，由你自行操作。")}</span></i></span>
+        <label class="toggle"><input type="checkbox" id="adv_direct_print_system_dialog" ${s.direct_print_auto_system_dialog ? "checked" : ""}><span class="track"></span></label>
+      </div>
       <div class="muted" style="margin:10px 0 2px;">${t("常用 prompt")}</div>
       <div class="switch-row">
         <span class="sw-label">📝 ${t("会话常用prompt显示行数")} <i class="info-icon">!<span class="tip">${t("会话页「编辑会话常用prompt」弹窗里，每条常用 prompt 最多显示的行数（1~50，默认 10）。超出的行会被裁掉，并在最后一行末尾显示省略号；想看全文可点该条右侧的「编辑」，在独立编辑窗口里查看。")}</span></i></span>
@@ -886,6 +891,7 @@ async function openAdvancedSettings() {
         msg_drawer_sub_center: msgDrawerSubCenterAuto ? null : subCenterBox.checked,
         show_thread_rename_button: mask.querySelector("#adv_thread_rename").checked,
         common_prompt_preview_lines: clampInt(mask.querySelector("#adv_common_prompt_lines").value, 1, 50, 10),
+        direct_print_auto_system_dialog: mask.querySelector("#adv_direct_print_system_dialog").checked,
       });
       mask.remove();
       toast(t("设置已保存"));

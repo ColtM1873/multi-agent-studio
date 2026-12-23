@@ -27,6 +27,8 @@ function render() {
   if (threadsBrowserAbort) { try { threadsBrowserAbort.abort(); } catch (e) { /* ignore */ } threadsBrowserAbort = null; }
   flushCurrentDraft();
   findCloseAll();
+  // Ctrl+P 的打印候选模式挂在会话视图上；任何视图重建都先清掉它。
+  exitDirectPrintCandidateMode();
   // 让尚未完成的 renderChatView（尤其是分屏双配置/历史请求）失效
   chatViewSeq++;
   flushChatScrollAnchors();
@@ -441,12 +443,27 @@ function findCloseAll() {
 
 document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey && !e.shiftKey && (e.key === "p" || e.key === "P")) {
+    // 只在会话视图接管 Ctrl+P：进入候选模式，或（候选模式中）再按一次退出。
+    // preventDefault 同时挡掉 WebView2/浏览器的默认整页打印。
+    if (S.view === "chat") {
+      e.preventDefault();
+      if (!e.repeat) toggleDirectPrintCandidateMode();
+    }
+    return;
+  }
   if (mod && !e.altKey && (e.key === "f" || e.key === "F")) {
     e.preventDefault();
     findOpen();
     return;
   }
   if (e.key === "Escape") {
+    // 用户确认：打印候选模式下按 Esc 退出。优先于查找栏的 Esc。
+    if (directPrintPickState.active) {
+      e.preventDefault();
+      exitDirectPrintCandidateMode();
+      return;
+    }
     // 先关掉「焦点所在」的那一条；焦点不在查找栏里时关掉最近交互的那一条。
     const target = findStateByBar(document.activeElement)
       || (findActiveKey ? findStates[findActiveKey] : null);
@@ -465,4 +482,3 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
-

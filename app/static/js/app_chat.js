@@ -2141,7 +2141,123 @@ function applyChatNameWidthLayout() {
   });
 }
 
+/* ===== 直接打印：会话页 Ctrl+P 进入打印候选模式 =====
+   候选模式只做“选中哪条 AIMessage”的交互；PDF 转换、落盘、打开浏览器并
+   执行 Ctrl+P 都由后端直接打印端点完成。绿色高亮完全交给 :hover，
+   不遍历给所有消息加样式，保证同一时刻只有鼠标所在的那一条出现框线。 */
+const directPrintPickState = { active: false, view: null };
+
+function exitDirectPrintCandidateMode() {
+  const wasActive = directPrintPickState.active;
+  const view = directPrintPickState.view;
+  if (view && view.isConnected) view.classList.remove("print-candidate");
+  directPrintPickState.active = false;
+  directPrintPickState.view = null;
+  return wasActive;
+}
+
+function toggleDirectPrintCandidateMode() {
+  if (S.view !== "chat") return false;
+  if (directPrintPickState.active) {
+    exitDirectPrintCandidateMode();
+    return true;
+  }
+  const view = document.querySelector(".chat-view");
+  if (!view) return false;
+  // 设置弹窗等模态浮层打开时不抢 Ctrl+P；编辑模式下也不进入（避免把未
+  // 提交的草稿或编辑态 DOM 当成正式消息转换）。
+  if (document.querySelector(".modal-mask")) return false;
+  if (view.querySelector("#editModeBtn.btn-exit-edit")) {
+    toast(t("请先退出编辑模式后再进入打印候选模式"), true);
+    return true;
+  }
+  if (chatWidthCtl && typeof chatWidthCtl.isAdjusting === "function" && chatWidthCtl.isAdjusting()) {
+    toast(t("请先退出宽度调整模式后再进入打印候选模式"), true);
+    return true;
+  }
+  findCloseAll();
+  directPrintPickState.active = true;
+  directPrintPickState.view = view;
+  view.classList.add("print-candidate");
+  return true;
+}
+
+async function runDirectPrintCandidate(markdown, agentId, threadId) {
+  toast(t("正在转换 PDF 并打开打印窗口…"));
+  try {
+    const r = await api(
+      `/api/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(threadId)}/direct-print`,
+      { method: "POST", body: JSON.stringify({ markdown }) },
+    );
+    const path = (r && r.path) || "";
+    if (!r || !r.print_window) {
+      toast(
+        t("已生成 PDF：{path}；未能自动打开打印窗口：{error}")
+          .replace("{path}", path)
+          .replace("{error}", (r && r.error) || t("未知错误")),
+        true,
+      );
+      return;
+    }
+    if (r.system_dialog_requested && !r.system_dialog) {
+      toast(
+        `${t("已生成 PDF，并已打开打印窗口；未能自动打开系统打印对话框，请在窗口里手动点击“使用系统对话框打印”")}：${path}`,
+        true,
+      );
+      return;
+    }
+    toast(`${t(r.system_dialog ? "已生成 PDF，并已打开系统打印对话框" : "已生成 PDF，并已打开打印窗口")}：${path}`);
+  } catch (e) {
+    toast((e && e.message) ? e.message : String(e), true);
+  }
+}
+
+/* 候选点击必须挂在 window 捕获阶段：文档级外链拦截、块内链接、<summary>
+   等都比视图捕获更早；在这里停止传播，整块 AIMessage 才会真的变成一个
+   “打印这一条”的点击目标。 */
+function onDirectPrintCandidateClick(e) {
+  if (!directPrintPickState.active) return;
+  const view = directPrintPickState.view;
+  if (!view || !view.isConnected) {
+    exitDirectPrintCandidateMode();
+    return;
+  }
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const block = e.target && e.target.closest
+    ? e.target.closest(".history-pane .ai-msg-block[data-md-b64]")
+    : null;
+  if (!block || !view.contains(block)) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+  if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+  const side = (block.closest(".split-pane-wrap") || {}).dataset?.side || "main";
+  const ctx = view._directPrintContext || {};
+  const agentId = side === "ref" ? ctx.refAgentId : ctx.agentId;
+  const threadId = side === "ref" ? ctx.refThreadId : ctx.threadId;
+  let markdown = "";
+  try { markdown = b64ToUtf8(block.dataset.mdB64 || ""); } catch (err) { markdown = ""; }
+
+  // 用户确认：点击候选后立即退出候选模式（而不是转换完成后才退出）。
+  exitDirectPrintCandidateMode();
+  if (!markdown.trim()) {
+    toast(t("这条 AI 回复没有可打印的正文"), true);
+    return;
+  }
+  if (!agentId || !threadId) {
+    toast(t("无法确定这条 AI 回复所属的会话"), true);
+    return;
+  }
+  runDirectPrintCandidate(markdown, agentId, threadId);
+}
+
+window.addEventListener("click", onDirectPrintCandidateClick, true);
+
 async function renderChatView() {
+  // 任何一次重建会话视图都退出旧的打印候选状态，避免把已脱离文档的
+  // view 引用留在全局状态里。
+  exitDirectPrintCandidateMode();
   // 编辑模式控制器在本视图加载完成后创建；返回按钮可能在这些 await 期间被点到，
   // 所以先声明为 null，所有使用处都做 editor && 判空（避免 TDZ）。
   let editor = null;
@@ -2263,6 +2379,14 @@ async function renderChatView() {
   const view = document.createElement("div");
   view.className = "chat-view";
   app.appendChild(view);
+  // 候选模式的全局点击处理从 window 捕获阶段执行；这里保留此视图两列
+  // 各自的 agent/thread 上下文，避免参考列的 AIMessage 被误发到主会话。
+  view._directPrintContext = {
+    agentId: S.agentId,
+    threadId: S.threadId,
+    refAgentId: attachEntry ? attachEntry.agentId : "",
+    refThreadId: attachEntry ? attachEntry.threadId : "",
+  };
   bindBack(() => leaveChatView());
 
   view.innerHTML = `
@@ -2296,6 +2420,10 @@ async function renderChatView() {
       <button class="btn small" id="msgDirBtn" data-head-btn="msg-dir" style="position:relative;">☰ ${t("消息目录")}</button>
       <select id="subgraphSel" data-head-btn="subgraph-sel" class="btn small" style="max-width:220px;${mainHasSubs ? "" : "display:none;"}"><option value="">${t("主会话")}</option></select>
       </div>
+    </div>
+    <div class="direct-print-hint" id="directPrintHint" role="status" aria-live="polite">
+      <span class="direct-print-hint-text">🖨 ${t("打印候选模式：点击一条 AI 回复，将它转换为 PDF 并打开打印窗口")}</span>
+      <span class="direct-print-hint-keys">${t("Esc / Ctrl+P 退出")}</span>
     </div>
     <div class="chat-body" id="chatBody">
       <div class="history-pane" id="historyPane"><div class="md-body markdown-body" id="historyMd"><div class="muted">${t("加载历史中…")}</div></div></div>
@@ -3423,6 +3551,8 @@ async function renderChatView() {
   }
 
   async function leaveChatView() {
+    // 用户确认的退出方式之一：点击右上角「返回会话」时先退出打印候选模式。
+    exitDirectPrintCandidateMode();
     // 调整宽度模式下点「返回会话」：按需求先退出该模式（按当前窗口大小保存一次）再离开。
     if (chatWidthCtl && chatWidthCtl.isAdjusting()) {
       try { chatWidthCtl.exit(true); } catch (e) { /* ignore */ }
@@ -3802,6 +3932,9 @@ async function renderChatView() {
 
   if (editModeBtn) {
     editModeBtn.onclick = () => {
+      // 进入编辑模式会替换消息 DOM；先退出打印候选模式，避免悬停样式失效
+      // 后仍留下一个“看不见的候选人”状态。
+      exitDirectPrintCandidateMode();
       if (!splitMode) { editor.toggle(); return; }
       toggleSplitEditMode();
     };

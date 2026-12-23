@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from app.config.settings import load_settings
 from app.deps import chat_manager, config_store
 from app.services import snapshot as snapshot_service
+from app.services.direct_print_browser import open_pdf_and_print
 from app.services.html_to_pdf import HtmlToPdfError, html_to_pdf
 from app.services.message_chain import build_chain_html, build_message_chain
 from app.services.messages_json import dict_to_message
@@ -35,6 +36,10 @@ router = APIRouter(tags=["export-html"])
 
 
 class ExportHtmlRequest(BaseModel):
+    markdown: str
+
+
+class DirectPrintRequest(BaseModel):
     markdown: str
 
 
@@ -137,6 +142,64 @@ def export_html(agent_id: str, thread_id: str, body: ExportHtmlRequest):
     html_str = markdown_to_html(markdown, title=thread_id, config=settings.export_html_config or {})
     out_path, fmt = _write_exported_document(html_str, out_dir, stem, settings)
     return {"path": str(out_path), "format": fmt}
+
+
+@router.post("/api/agents/{agent_id}/threads/{thread_id}/direct-print")
+def direct_print(agent_id: str, thread_id: str, body: DirectPrintRequest):
+    """会话页 Ctrl+P 的“直接打印”落点：强制 PDF，再打开浏览器并调出打印窗口。
+
+    和普通导出刻意分开：
+
+    - **始终生成 PDF**，不受 ``export_pdf_instead_of_html`` 影响；
+    - 不检查 ``export_html`` / ``export_md`` 按钮开关（直接打印入口始终可用）；
+    - 仍共用现有的 ``export_html_path`` 输出目录与 ``export_html_config``
+      转换配置表；路径为空时要求先去系统设置填写，不另造默认输出目录；
+    - PDF 一旦写出，浏览器/打印环节失败也返回路径 + 可读错误，不再把 PDF
+      本身判成失败。
+    """
+    settings = load_settings(config_store._dir)
+    out_dir_text = (settings.export_html_path or "").strip()
+    if not out_dir_text:
+        raise HTTPException(
+            status_code=400,
+            detail=f"请先在系统设置里填写 {_export_path_label(settings)}（直接打印与导出共用）",
+        )
+
+    markdown = (body.markdown or "").strip()
+    if not markdown:
+        raise HTTPException(status_code=400, detail="消息正文为空，无法转换")
+
+    out_dir = Path(out_dir_text)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"无法创建输出目录：{e}")
+
+    safe_tid = re.sub(r"[^\w\-]+", "_", thread_id).strip("_") or "thread"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    stem = f"{safe_tid}_{ts}"
+    html_str = markdown_to_html(
+        markdown, title=thread_id, config=settings.export_html_config or {}
+    )
+    out_path = _unique_out_path(out_dir, stem, "pdf")
+    try:
+        html_to_pdf(html_str, out_path, footer_label=out_path.stem)
+    except HtmlToPdfError as e:
+        raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"转换为 PDF 失败：{e}") from e
+
+    print_result = open_pdf_and_print(
+        out_path,
+        auto_system_dialog=bool(
+            getattr(settings, "direct_print_auto_system_dialog", False)
+        ),
+    )
+    return {
+        "path": str(out_path),
+        "format": "pdf",
+        **print_result,
+    }
 
 
 @router.get("/api/agents/{agent_id}/threads/{thread_id}/message-chain")

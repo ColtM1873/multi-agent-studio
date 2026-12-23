@@ -1090,6 +1090,20 @@ const I18N_EN = {
   "第 {n} 个子 Agent 的{kind}「{value}」": "sub-agent {n}'s {kind} “{value}”",
   "同一 multi-agent 内所有子 Agent 的名称和调用名共用互斥池，不能重名（英文字母不区分大小写）：{items}": "Within one multi-agent, all sub-agent names and call names share one mutually exclusive pool. They must be unique (ASCII letters are case-insensitive): {items}",
   "请检查子 agent 的名称和调用名": "Please check the sub-agent names and call names.",
+  "打印候选模式：点击一条 AI 回复，将它转换为 PDF 并打开打印窗口": "Print candidate mode: click an AI reply to convert it to PDF and open the print window",
+  "Esc / Ctrl+P 退出": "Press Esc / Ctrl+P to exit",
+  "请先退出编辑模式后再进入打印候选模式": "Exit edit mode before entering print candidate mode.",
+  "请先退出宽度调整模式后再进入打印候选模式": "Exit width adjustment mode before entering print candidate mode.",
+  "正在转换 PDF 并打开打印窗口…": "Converting to PDF and opening the print window…",
+  "已生成 PDF：{path}；未能自动打开打印窗口：{error}": "PDF generated: {path}. The print window could not be opened automatically: {error}",
+  "已生成 PDF，并已打开打印窗口": "PDF generated; print window opened",
+  "已生成 PDF，并已打开系统打印对话框": "PDF generated; system print dialog opened",
+  "已生成 PDF，并已打开打印窗口；未能自动打开系统打印对话框，请在窗口里手动点击“使用系统对话框打印”": "PDF generated and the print window opened; the system print dialog could not be opened automatically. Please click “Print using system dialog” in that window manually.",
+  "这条 AI 回复没有可打印的正文": "This AI reply has no printable body text.",
+  "无法确定这条 AI 回复所属的会话": "Could not determine which conversation this AI reply belongs to.",
+  "直接打印": "Direct printing",
+  "自动调用系统对话框打印": "Automatically open the system print dialog",
+  "开启后，使用 Ctrl+P 直接打印、浏览器打印窗口出现时，会继续点击浏览器里的「使用系统对话框打印」入口；关闭时只打开浏览器打印窗口，由你自行操作。": "When enabled, direct printing with Ctrl+P will also click the browser's “Print using system dialog” entry once its print window opens. When disabled, only the browser print window opens for you to operate manually.",
 };
 const t = (s) => (lang === "zh" || !I18N_EN[s]) ? s : I18N_EN[s];
 function setLang(l) {
