@@ -1,9 +1,12 @@
-"""离线验证桌面窗口启动看门狗 / 用户数据目录回退（不启动真实 GUI）。"""
+"""离线验证桌面窗口启动看门狗 / 用户数据目录回退 / WebView2 诊断日志（不启动真实 GUI）。"""
 
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -39,7 +42,17 @@ class FakeWindow:
 
 def _reset_watch_state():
     desktop_app._start_failure = None
+    desktop_app._start_failure_detail = None
+    desktop_app._start_failure_count = 0
+    desktop_app._active_profile_dir = None
     desktop_app._quitting = False
+
+
+def _capture_desktop_log():
+    logs = []
+    original = desktop_app._log_desktop
+    desktop_app._log_desktop = logs.append
+    return logs, original
 
 
 def test_profile_dir_fallback():
@@ -92,6 +105,7 @@ def test_watch_healthy():
     win = FakeWindow(loaded=True)
     desktop_app._window = win
     old_timeout = desktop_app.START_LOAD_TIMEOUT
+    logs, original_log = _capture_desktop_log()
     try:
         desktop_app.START_LOAD_TIMEOUT = 2.0
         t0 = time.monotonic()
@@ -99,7 +113,9 @@ def test_watch_healthy():
         assert time.monotonic() - t0 < 1.0
         assert desktop_app._start_failure is None
         assert not win.destroyed.is_set()
+        assert any("first_load_ok" in line for line in logs)
     finally:
+        desktop_app._log_desktop = original_log
         desktop_app.START_LOAD_TIMEOUT = old_timeout
         desktop_app._window = None
     print("ok watch healthy")
@@ -113,6 +129,10 @@ def test_watch_init_failure():
     handler = desktop_app._WebViewInitErrorHandler()
     logger = logging.getLogger("pywebview")
     logger.addHandler(handler)
+    logs, original_log = _capture_desktop_log()
+    original_diag = desktop_app._write_webview2_diagnostics
+    diag_calls = []
+    desktop_app._write_webview2_diagnostics = diag_calls.append
     try:
         desktop_app.START_LOAD_TIMEOUT = 5.0
         threading.Timer(
@@ -128,7 +148,11 @@ def test_watch_init_failure():
         # 失败后必须放行 closing：否则 tray 模式 hide_on_close=True 会把 destroy 变成隐藏。
         assert desktop_app._quitting is True
         assert desktop_app._closing_handler(win)() is True
+        assert diag_calls and diag_calls[0].startswith("WebView2 initialization failed")
+        assert any("webview2_start_failed" in line for line in logs)
     finally:
+        desktop_app._write_webview2_diagnostics = original_diag
+        desktop_app._log_desktop = original_log
         logger.removeHandler(handler)
         desktop_app.START_LOAD_TIMEOUT = old_timeout
         desktop_app._window = None
@@ -140,13 +164,21 @@ def test_watch_timeout():
     win = FakeWindow()
     desktop_app._window = win
     old_timeout = desktop_app.START_LOAD_TIMEOUT
+    logs, original_log = _capture_desktop_log()
+    original_diag = desktop_app._write_webview2_diagnostics
+    diag_calls = []
+    desktop_app._write_webview2_diagnostics = diag_calls.append
     try:
         desktop_app.START_LOAD_TIMEOUT = 0.25
         desktop_app._watch_first_load()
         assert desktop_app._start_failure
         assert "0.25" in desktop_app._start_failure
         assert win.destroyed.is_set()
+        assert len(diag_calls) == 1
+        assert any("webview2_start_failed" in line for line in logs)
     finally:
+        desktop_app._write_webview2_diagnostics = original_diag
+        desktop_app._log_desktop = original_log
         desktop_app.START_LOAD_TIMEOUT = old_timeout
         desktop_app._window = None
     print("ok watch timeout")
@@ -170,6 +202,7 @@ def test_start_raises_and_cleans_handler():
 
     fake_module = types.ModuleType("webview")
     fake_module.start = fake_start
+    logs, original_log = _capture_desktop_log()
     try:
         sys.modules["webview"] = fake_module
         desktop_app._window = FakeWindow()
@@ -186,7 +219,10 @@ def test_start_raises_and_cleans_handler():
         assert calls.get("storage_path")
         # handler 必须在 finally 里摘掉，不能越积越多。
         assert list(logging.getLogger("pywebview").handlers) == before_handlers
+        assert any("webview.start enter" in line for line in logs)
+        assert any("raise WindowStartFailed" in line for line in logs)
     finally:
+        desktop_app._log_desktop = original_log
         if old_webview is None:
             sys.modules.pop("webview", None)
         else:
@@ -196,6 +232,57 @@ def test_start_raises_and_cleans_handler():
     print("ok start raises WindowStartFailed")
 
 
+def test_log_line_has_timestamp_and_pid():
+    old_stderr = sys.stderr
+    buf = io.StringIO()
+    sys.stderr = buf
+    try:
+        desktop_app._log_desktop("diag-test")
+    finally:
+        sys.stderr = old_stderr
+    line = buf.getvalue().strip()
+    assert re.match(r"^\d{4}-\d{2}-\d{2}T\S+\s+\[desktop pid=\d+ tid=\d+\] diag-test$", line), line
+    print("ok log line timestamp/pid")
+
+
+def test_diagnostics_output():
+    _reset_watch_state()
+    old_profile = desktop_app.PROFILE_DIR
+    logs, original_log = _capture_desktop_log()
+    with tempfile.TemporaryDirectory() as td:
+        profile = Path(td) / "webview_profile"
+        (profile / "EBWebView").mkdir(parents=True)
+        try:
+            desktop_app.PROFILE_DIR = profile
+            desktop_app._active_profile_dir = profile
+            desktop_app._start_failure = "WebView2 initialization failed with exception:"
+            desktop_app._start_failure_detail = "WebView2 initialization failed with exception:\n  E_ACCESSDENIED"
+            desktop_app._start_failure_count = 3
+            desktop_app._write_webview2_diagnostics("test-reason")
+            assert logs[0].startswith("===== WEBVIEW2 DIAG BEGIN")
+            assert logs[-1] == "===== WEBVIEW2 DIAG END ====="
+            joined = "\n".join(logs)
+            for name in ("error", "process", "env", "versions", "profile"):
+                assert f"webview2_diag.{name} " in joined, name
+            if sys.platform == "win32":
+                for name in ("webview2_registry", "webview2_runtime_dirs", "profile_acl", "studio_processes_ports"):
+                    assert f"webview2_diag.{name} " in joined, name
+            prefix = "webview2_diag.profile "
+            line = next(x for x in logs if x.startswith(prefix))
+            profile_data = json.loads(line[len(prefix):])
+            assert profile_data["active"] == str(profile)
+            assert profile_data["write_probe"] is True
+            assert profile_data["ebwebview"] is True
+            error_data = json.loads(next(x for x in logs if x.startswith("webview2_diag.error ")).split(" ", 1)[1])
+            assert error_data["count"] == 3
+            assert "E_ACCESSDENIED" in error_data["detail"]
+        finally:
+            desktop_app.PROFILE_DIR = old_profile
+            _reset_watch_state()
+            desktop_app._log_desktop = original_log
+    print("ok diagnostics output sections")
+
+
 def main():
     test_profile_dir_fallback()
     test_init_error_handler()
@@ -203,6 +290,8 @@ def main():
     test_watch_init_failure()
     test_watch_timeout()
     test_start_raises_and_cleans_handler()
+    test_log_line_has_timestamp_and_pid()
+    test_diagnostics_output()
     print("ALL DESKTOP STARTUP CHECKS PASSED")
 
 

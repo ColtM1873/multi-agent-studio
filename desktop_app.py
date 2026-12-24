@@ -15,11 +15,16 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import html as _html
+import json
 import logging
 import os
+import platform
+import shutil
+import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -72,6 +77,9 @@ _target_url = None
 _quitting = False
 _lock = threading.Lock()
 _start_failure: str | None = None
+_start_failure_detail: str | None = None
+_start_failure_count = 0
+_active_profile_dir: Path | None = None
 
 
 class WindowStartFailed(RuntimeError):
@@ -120,16 +128,40 @@ class _WebViewInitErrorHandler(logging.Handler):
     """捕获 pywebview 异步初始化失败（后台 WinForms / WebView2 线程产生）。"""
 
     def emit(self, record: logging.LogRecord) -> None:
-        global _start_failure
+        global _start_failure, _start_failure_detail, _start_failure_count
         try:
             if record.levelno < logging.ERROR:
                 return
             message = record.getMessage()
         except Exception:
             return
-        if INIT_FAILED_PREFIX in message and not _start_failure:
-            lines = [line.strip() for line in message.strip().splitlines() if line.strip()]
-            _start_failure = lines[0] if lines else INIT_FAILED_PREFIX
+        if INIT_FAILED_PREFIX in message:
+            _start_failure_count += 1
+            if not _start_failure:
+                lines = [line.strip() for line in message.strip().splitlines() if line.strip()]
+                _start_failure = lines[0] if lines else INIT_FAILED_PREFIX
+                _start_failure_detail = message
+
+
+def _timestamp() -> str:
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def _log_desktop(message: str) -> None:
+    """带时间/PID/线程的启动诊断行。
+
+    tray 模式已把 stderr 重定向到 logs/server.log，因此这里直接 write/flush 即可
+    落盘；控制台模式会显示在终端。异常全部吞掉，诊断日志不能反过来影响启动。
+    """
+    line = f"{_timestamp()} [desktop pid={os.getpid()} tid={threading.get_ident()}] {message}"
+    stream = sys.stderr if sys.stderr is not None else sys.stdout
+    if stream is None:
+        return
+    try:
+        stream.write(line + "\n")
+        stream.flush()
+    except Exception:
+        pass
 
 
 def _watch_first_load() -> None:
@@ -143,35 +175,385 @@ def _watch_first_load() -> None:
         window = _window
     if window is None:
         return
+    started = time.monotonic()
+    _log_desktop(
+        f"watch_first_load start timeout={START_LOAD_TIMEOUT:g}s "
+        f"active_profile={_active_profile_dir or PROFILE_DIR}"
+    )
     events = getattr(window, "events", None)
     loaded = getattr(events, "loaded", None)
     closed = getattr(events, "closed", None)
     deadline = time.monotonic() + START_LOAD_TIMEOUT
     while time.monotonic() < deadline:
         if _quitting:
+            _log_desktop("watch_first_load stop: quitting")
             return
         if _start_failure:
             break
         if loaded is not None and loaded.is_set():
+            _log_desktop(f"first_load_ok elapsed={time.monotonic() - started:.2f}s")
             return
         if closed is not None and closed.is_set():
+            _log_desktop("watch_first_load stop: window_closed")
             return
         time.sleep(0.1)
     if _quitting:
+        _log_desktop("watch_first_load stop: quitting")
         return
     if loaded is not None and loaded.is_set():
+        _log_desktop(f"first_load_ok elapsed={time.monotonic() - started:.2f}s")
         return
     if not _start_failure:
         _start_failure = f"WebView2 桌面窗口在 {START_LOAD_TIMEOUT:g} 秒内没有加载出启动页"
+    _log_desktop(
+        f"webview2_start_failed elapsed={time.monotonic() - started:.2f}s "
+        f"reason={_start_failure!r} error_count={_start_failure_count}"
+    )
+    _write_webview2_diagnostics(_start_failure)
     # tray 模式默认 hide_on_close=True：closing 处理器会在非 _quitting 时取消关闭并隐藏
     # 窗口。所以必须先把 _quitting 置位（放行关闭），否则 destroy() 只会把黑窗口藏起来，
     # webview.start() 不会返回，看门狗的浏览器回退永远不会执行。
     with _lock:
         _quitting = True
+    _log_desktop("watchdog_force_close: _quitting=True -> window.destroy()")
     try:
         window.destroy()
+    except Exception as exc:
+        _log_desktop(f"window_destroy_failed {type(exc).__name__}: {exc}")
+
+
+def _short_text(value, limit: int = 1200) -> str:
+    try:
+        text = value if isinstance(value, str) else repr(value)
+    except Exception:
+        return "<unprintable>"
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"…(truncated {len(text) - limit} chars)"
+
+
+def _decode_console_bytes(data: bytes | None) -> str:
+    if not data:
+        return ""
+    encodings = ("utf-8", "mbcs") if sys.platform == "win32" else ("utf-8",)
+    for enc in encodings:
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", "replace")
+
+
+def _run_diag_command(args: list[str], timeout: float = 5.0, out_limit: int = 6000) -> dict:
+    """只在失败诊断时使用的只读命令封装；任何失败都转为诊断数据，不影响主流程。"""
+    try:
+        kwargs = {"capture_output": True, "timeout": timeout}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        cp = subprocess.run(args, **kwargs)
+        return {
+            "rc": cp.returncode,
+            "stdout": _short_text(_decode_console_bytes(cp.stdout), out_limit),
+            "stderr": _short_text(_decode_console_bytes(cp.stderr), 800),
+        }
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _is_user_admin():
+    if sys.platform != "win32":
+        return None
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return None
+
+
+def _session_id():
+    if sys.platform != "win32":
+        return None
+    try:
+        sid = ctypes.c_ulong()
+        if ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
+            return int(sid.value)
     except Exception:
         pass
+    return None
+
+
+def _user_integrity_line() -> str:
+    """进程完整性级别（判断是否 Low / 受限账户），从 whoami /groups 取那一行。"""
+    if sys.platform != "win32":
+        return ""
+    result = _run_diag_command(["whoami", "/groups"], timeout=5.0, out_limit=20000)
+    for line in (result.get("stdout") or "").splitlines():
+        low = line.strip().lower()
+        if "mandatory level" in low or "mandatory label" in low or "强制标签" in low or "完整性" in low:
+            return line.strip()[:400]
+    return ""
+
+
+def _env_snapshot() -> dict:
+    fixed = {
+        "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE", "USERNAME", "USERDOMAIN",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
+        "PYTHONNET_RUNTIME", "DOTNET_ROOT", "PYWEBVIEW_LOG",
+    }
+    out = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if upper in fixed or upper.startswith("WEBVIEW2") or upper.startswith("PYWEBVIEW"):
+            out[name] = _short_text(value, 500)
+    return out
+
+
+def _registry_values(hive, subkey: str):
+    import winreg
+    try:
+        with winreg.OpenKey(hive, subkey) as key:
+            values = {}
+            for i in range(30):
+                try:
+                    name, value, _kind = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                values[name] = _short_text(str(value), 600)
+            return values
+    except FileNotFoundError:
+        return "<missing>"
+    except OSError as exc:
+        return f"<error {exc}>"
+
+
+def _webview2_registry_snapshot() -> dict:
+    if sys.platform != "win32":
+        return {}
+    import winreg
+    client = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    snap = {}
+    for hive_label, hive in (("HKLM", winreg.HKEY_LOCAL_MACHINE), ("HKCU", winreg.HKEY_CURRENT_USER)):
+        for view, base in (("native", r"SOFTWARE"), ("wow32", r"SOFTWARE\WOW6432Node")):
+            snap[f"{hive_label}/{view}/EdgeUpdate"] = _registry_values(hive, base + "\\" + client)
+            snap[f"{hive_label}/{view}/policy"] = _registry_values(
+                hive, base + r"\Policies\Microsoft\Edge\WebView2"
+            )
+    return snap
+
+
+def _webview2_runtime_dirs() -> dict:
+    if sys.platform != "win32":
+        return {}
+    roots = []
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env_name)
+        if base:
+            root = Path(base) / "Microsoft" / "EdgeWebView" / "Application"
+            if root not in roots:
+                roots.append(root)
+    out = {}
+    for root in roots:
+        try:
+            if not root.is_dir():
+                out[str(root)] = "<missing>"
+                continue
+            versions = sorted([d.name for d in root.iterdir() if d.is_dir()])
+            out[str(root)] = [
+                {
+                    "version": ver,
+                    "exe_exists": (root / ver / "msedgewebview2.exe").is_file(),
+                }
+                for ver in versions[-6:]
+            ]
+        except OSError as exc:
+            out[str(root)] = f"<error {exc}>"
+    return out
+
+
+def _profile_snapshot() -> dict:
+    profile = Path(_active_profile_dir or PROFILE_DIR)
+    data = {
+        "configured": str(PROFILE_DIR),
+        "active": str(profile),
+        "fallback_used": str(profile) != str(PROFILE_DIR),
+        "path_len": len(str(profile)),
+    }
+    try:
+        data["exists"] = profile.exists()
+        data["is_dir"] = profile.is_dir()
+        data["write_probe"] = _can_write_dir(profile)
+        data["ebwebview"] = (profile / "EBWebView").is_dir()
+        data["top_level"] = sorted(p.name for p in profile.iterdir())[:20] if profile.is_dir() else []
+        try:
+            data["free_mb"] = round(shutil.disk_usage(profile).free / 1048576)
+        except OSError:
+            pass
+    except OSError as exc:
+        data["error"] = f"{type(exc).__name__}: {exc}"
+    return data
+
+
+def _studio_processes_and_ports() -> dict:
+    """当前 Studio 进程/端口（看是否另有旧实例占着 8000）以及 WebView2 进程命令行。"""
+    ps = (
+        "$allwv = Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" -ErrorAction SilentlyContinue; "
+        "$studio = Get-CimInstance Win32_Process | Where-Object { "
+        "$_.Name -match '^MultiAgentStudio' -or "
+        "($_.Name -match '^pythonw?\\.exe$' -and $_.CommandLine -match 'run(_lite)?\\.py') }; "
+        "$ownwv = $allwv | Where-Object { $_.CommandLine -match 'webview_profile|MultiAgentStudio' }; "
+        "$ports = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.LocalPort -ge 8000 -and $_.LocalPort -le 8019 } | "
+        "Select-Object LocalPort,OwningProcess; "
+        "@{ studio_processes = @($studio | Select-Object Name,ProcessId,ParentProcessId,CommandLine); "
+        "own_webview2 = @($ownwv | Select-Object Name,ProcessId,ParentProcessId,CommandLine); "
+        "webview2_total = @($allwv).Count; studio_ports = @($ports) } | "
+        "ConvertTo-Json -Depth 5 -Compress"
+    )
+    return _run_diag_command(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+        timeout=10.0,
+        out_limit=20000,
+    )
+
+
+def _recent_webview2_events() -> str:
+    if sys.platform != "win32":
+        return ""
+    result = _run_diag_command(
+        ["wevtutil", "qe", "Application", "/c:120", "/rd:true", "/f:text"],
+        timeout=8.0,
+        out_limit=400000,
+    )
+    if "error" in result:
+        return result["error"]
+    text = result.get("stdout") or ""
+    blocks = ["Event[" + part for part in text.split("Event[") if "webview" in part.lower()]
+    if not blocks:
+        return "<no webview-related events in recent Application log>"
+    return _short_text("\n".join(blocks[:4]), 4000)
+
+
+def _crash_dump_snapshot() -> list:
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return []
+    folder = Path(local) / "CrashDumps"
+    try:
+        if not folder.is_dir():
+            return []
+        files = sorted(
+            [
+                p for p in folder.iterdir()
+                if p.is_file() and any(tag in p.name.lower() for tag in ("msedgewebview2", "multiagentstudio", "python"))
+            ],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[:10]
+        out = []
+        for p in files:
+            try:
+                st = p.stat()
+                out.append({
+                    "name": p.name,
+                    "size": st.st_size,
+                    "mtime": datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds"),
+                })
+            except OSError:
+                continue
+        return out
+    except OSError:
+        return []
+
+
+def _collect_webview2_diagnostics(reason: str) -> list[tuple[str, object]]:
+    from importlib import metadata
+
+    versions = {}
+    for name in ("pywebview", "pythonnet", "clr_loader", "pyinstaller"):
+        try:
+            versions[name] = metadata.version(name)
+        except Exception:
+            versions[name] = None
+    try:
+        wv = sys.getwindowsversion()
+        windows_version = f"{wv.major}.{wv.minor}.{wv.build}"
+    except Exception:
+        windows_version = ""
+    try:
+        desktop_mtime = datetime.fromtimestamp(Path(__file__).stat().st_mtime).astimezone().isoformat(
+            timespec="seconds"
+        )
+    except OSError:
+        desktop_mtime = ""
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".strip("\\")
+    process = {
+        "time": _timestamp(),
+        "pid": os.getpid(),
+        "ppid": os.getppid(),
+        "thread": threading.current_thread().name,
+        "python": sys.version.split()[0],
+        "executable": sys.executable,
+        "cwd": os.getcwd(),
+        "root": str(ROOT),
+        "target_url": _target_url,
+        "desktop_app_mtime": desktop_mtime,
+        "platform": platform.platform(),
+        "windows_version": windows_version,
+        "architecture": platform.machine(),
+        "user": user,
+        "is_admin": _is_user_admin(),
+        "session_id": _session_id(),
+        "integrity": _user_integrity_line(),
+        "argv": [str(a) for a in sys.argv[:8]],
+    }
+    sections: list[tuple[str, object]] = [
+        (
+            "error",
+            {
+                "reason": reason,
+                "detail": _short_text(_start_failure_detail or "", 5000),
+                "count": _start_failure_count,
+            },
+        ),
+        ("process", process),
+        ("env", _env_snapshot()),
+        ("versions", versions),
+        ("profile", _profile_snapshot()),
+    ]
+    if sys.platform == "win32":
+        profile_path = str(_active_profile_dir or PROFILE_DIR)
+        sections.extend([
+            ("webview2_registry", _webview2_registry_snapshot()),
+            ("webview2_runtime_dirs", _webview2_runtime_dirs()),
+            ("profile_acl", _run_diag_command(["icacls", profile_path], timeout=5.0)),
+            ("studio_processes_ports", _studio_processes_and_ports()),
+            (
+                "msedgewebview2_tasklist",
+                _run_diag_command(
+                    ["tasklist", "/FI", "IMAGENAME eq msedgewebview2.exe", "/FO", "CSV", "/NH"],
+                    timeout=6.0,
+                ),
+            ),
+            ("recent_application_events", _recent_webview2_events()),
+            ("crash_dumps", _crash_dump_snapshot()),
+        ])
+    return sections
+
+
+def _write_webview2_diagnostics(reason: str) -> None:
+    """把问题现场写进 server.log（每次 start 只在失败时调用一次）。"""
+    try:
+        sections = _collect_webview2_diagnostics(reason)
+    except Exception as exc:
+        _log_desktop(f"webview2_diag_failed {type(exc).__name__}: {exc}")
+        return
+    _log_desktop(f"===== WEBVIEW2 DIAG BEGIN pid={os.getpid()} =====")
+    for name, payload in sections:
+        try:
+            text = json.dumps(payload, ensure_ascii=False, default=str)
+        except Exception:
+            text = repr(payload)
+        _log_desktop(f"webview2_diag.{name} {text}")
+    _log_desktop("===== WEBVIEW2 DIAG END =====")
 
 
 # 启动失败页：后端一直起不来（端口被占用 / 数据库服务失败）时替换启动页，
@@ -254,6 +636,7 @@ def create_main_window(
     global _window
     import webview
 
+    _log_desktop(f"create_main_window url={url} hide_on_close={hide_on_close}")
     _set_app_user_model_id()
     window = webview.create_window(
         APP_TITLE,
@@ -284,6 +667,7 @@ def create_boot_window(
     global _window, _target_url
     import webview
 
+    _log_desktop(f"create_boot_window url={url} hide_on_close={hide_on_close}")
     _set_app_user_model_id()
     _target_url = url
     window = webview.create_window(
@@ -310,10 +694,13 @@ def navigate(url: str | None = None) -> bool:
     target = url or _target_url
     if window is None or not target:
         return False
+    _log_desktop(f"navigate_request url={target}")
     try:
         window.load_url(target)
+        _log_desktop("navigate_result ok=True")
         return True
-    except Exception:
+    except Exception as exc:
+        _log_desktop(f"navigate_result ok=False {type(exc).__name__}: {exc}")
         return False
 
 
@@ -323,24 +710,40 @@ def show_boot_error(message: str) -> bool:
         window = _window
     if window is None:
         return False
+    _log_desktop(f"show_boot_error message={message!r}")
     try:
         window.load_html(BOOT_ERROR_HTML.replace("__MESSAGE__", _html.escape(message or "")))
+        _log_desktop("show_boot_error load_html requested")
         return True
-    except Exception:
+    except Exception as exc:
+        _log_desktop(f"show_boot_error failed {type(exc).__name__}: {exc}")
         return False
 
 
+def _configure_pywebview_logging(logger: logging.Logger) -> None:
+    """给 pywebview 已有控制台 handler 加时间戳（它原来只输出 [pywebview] 原样消息）。"""
+    try:
+        for handler in list(logger.handlers):
+            if isinstance(handler, logging.StreamHandler):
+                handler.setFormatter(logging.Formatter(
+                    "%(asctime)s [pywebview] %(levelname)s: %(message)s",
+                    datefmt="%Y-%m-%d %H:%M:%S",
+                ))
+    except Exception:
+        pass
+
+
 def start(debug: bool = False) -> None:
-    global _start_failure
+    global _active_profile_dir, _start_failure, _start_failure_count, _start_failure_detail
     import webview
 
     _start_failure = None
+    _start_failure_detail = None
+    _start_failure_count = 0
     profile_dir = _resolve_profile_dir()
+    _active_profile_dir = profile_dir
     if profile_dir != PROFILE_DIR:
-        print(
-            f"[desktop] 安装目录下的 WebView2 用户数据目录不可写，已改用：{profile_dir}",
-            flush=True,
-        )
+        _log_desktop(f"安装目录下的 WebView2 用户数据目录不可写，已改用：{profile_dir}")
 
     kwargs = {}
     if ICON.exists():
@@ -349,7 +752,19 @@ def start(debug: bool = False) -> None:
     # 必须在 webview.start 前挂上：初始化失败的错误可能在 start 刚进入 GUI 循环时就产生。
     init_error_handler = _WebViewInitErrorHandler()
     pywebview_logger = logging.getLogger("pywebview")
+    _configure_pywebview_logging(pywebview_logger)
     pywebview_logger.addHandler(init_error_handler)
+    old_log_level = pywebview_logger.level
+    try:
+        pywebview_logger.setLevel(logging.DEBUG)
+    except Exception:
+        old_log_level = None
+    _log_desktop(
+        f"start debug={debug} root={ROOT} executable={sys.executable} "
+        f"profile={profile_dir} profile_fallback={profile_dir != PROFILE_DIR} "
+        f"timeout={START_LOAD_TIMEOUT:g}s"
+    )
+    _log_desktop(f"webview.start enter gui=edgechromium private_mode=False debug={debug}")
     try:
         webview.start(
             gui="edgechromium",
@@ -359,13 +774,24 @@ def start(debug: bool = False) -> None:
             func=_watch_first_load,
             **kwargs,
         )
+    except BaseException as exc:
+        _log_desktop(f"webview.start raised {type(exc).__name__}: {exc}")
+        raise
+    else:
+        _log_desktop(f"webview.start returned start_failure={_start_failure!r}")
     finally:
         pywebview_logger.removeHandler(init_error_handler)
+        if old_log_level is not None:
+            try:
+                pywebview_logger.setLevel(old_log_level)
+            except Exception:
+                pass
 
     reason = _start_failure
     if reason:
         # 从 webview.start() 正常返回后抛给调用方：tray.py / run.py / lite 的
         # 现有 except 分支会继续执行「等后端就绪 → 打开默认浏览器」，而不是留黑窗。
+        _log_desktop(f"raise WindowStartFailed reason={reason!r}")
         raise WindowStartFailed(reason)
 
 
