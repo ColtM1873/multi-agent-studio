@@ -13,9 +13,13 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import html as _html
+import logging
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +29,12 @@ APP_TITLE = "Multi-Agent Studio"
 APP_ID = "Anomalyco.MultiAgentStudio"
 
 _WEBVIEW2_KEY = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+# pywebview 6.2.1 在 WebView2 初始化失败时不会同步抛异常：只在 "pywebview" logger
+# 记一条 ERROR，窗口已经 shown 但永远不会 loaded（空白窗口 = 本应用的近黑底色）。
+# 因此必须主动监听日志 + 等首次 loaded，不能只看 available() / load_url() 是否返回。
+INIT_FAILED_PREFIX = "WebView2 initialization failed"
+START_LOAD_TIMEOUT = 30.0
 
 # 启动页：在真正的界面（本地服务）就绪前先显示它，避免低配机器上直接呈现
 # 「无法访问 / 连接错误」。纯内联 HTML，不依赖网络；就绪后由 navigate() 切到应用。
@@ -61,6 +71,107 @@ _window = None
 _target_url = None
 _quitting = False
 _lock = threading.Lock()
+_start_failure: str | None = None
+
+
+class WindowStartFailed(RuntimeError):
+    """WebView2 桌面窗口在启动期没有加载出页面；调用方应回退默认浏览器。"""
+
+
+def _can_write_dir(path: Path) -> bool:
+    """真正往目录里写一个探针文件。
+
+    不能只用 os.access(path, W_OK)：Windows 上它对被 ACL 拒绝的目录也可能返回 True，
+    随后 WebView2 初始化失败、窗口停在空白（黑屏）状态。
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_probe_{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _profile_dir_candidates() -> list[Path]:
+    """WebView2 用户数据目录候选：优先安装目录（沿用原行为），再退到每用户可写目录。
+
+    安装目录被放到只读位置、受 ACL / 安全软件限制、或在网络共享上时，WebView2 无法
+    在其中创建用户数据目录，会在窗口已显示后初始化失败留下黑屏；回退目录不依赖
+    程序目录权限，也避免不同副本共用同一份 Browser 进程数据。
+    """
+    candidates = [PROFILE_DIR]
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    if local:
+        tag = hashlib.sha1(str(ROOT).encode("utf-8")).hexdigest()[:10]
+        candidates.append(Path(local) / "MultiAgentStudio" / f"webview_profile_{tag}")
+    return candidates
+
+
+def _resolve_profile_dir() -> Path:
+    for candidate in _profile_dir_candidates():
+        if _can_write_dir(candidate):
+            return candidate
+    return PROFILE_DIR
+
+
+class _WebViewInitErrorHandler(logging.Handler):
+    """捕获 pywebview 异步初始化失败（后台 WinForms / WebView2 线程产生）。"""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        global _start_failure
+        try:
+            if record.levelno < logging.ERROR:
+                return
+            message = record.getMessage()
+        except Exception:
+            return
+        if INIT_FAILED_PREFIX in message and not _start_failure:
+            lines = [line.strip() for line in message.strip().splitlines() if line.strip()]
+            _start_failure = lines[0] if lines else INIT_FAILED_PREFIX
+
+
+def _watch_first_load() -> None:
+    """等启动页真正 loaded；失败/超时就销毁窗口，让 start() 抛错回退浏览器。
+
+    既覆盖 pywebview 的错误日志（初始化立即失败），也覆盖完全没有日志、loaded 事件
+    永不到来的挂起情形。正常路径下启动页是内联 HTML，通常不到一秒就 loaded。
+    """
+    global _quitting, _start_failure
+    with _lock:
+        window = _window
+    if window is None:
+        return
+    events = getattr(window, "events", None)
+    loaded = getattr(events, "loaded", None)
+    closed = getattr(events, "closed", None)
+    deadline = time.monotonic() + START_LOAD_TIMEOUT
+    while time.monotonic() < deadline:
+        if _quitting:
+            return
+        if _start_failure:
+            break
+        if loaded is not None and loaded.is_set():
+            return
+        if closed is not None and closed.is_set():
+            return
+        time.sleep(0.1)
+    if _quitting:
+        return
+    if loaded is not None and loaded.is_set():
+        return
+    if not _start_failure:
+        _start_failure = f"WebView2 桌面窗口在 {START_LOAD_TIMEOUT:g} 秒内没有加载出启动页"
+    # tray 模式默认 hide_on_close=True：closing 处理器会在非 _quitting 时取消关闭并隐藏
+    # 窗口。所以必须先把 _quitting 置位（放行关闭），否则 destroy() 只会把黑窗口藏起来，
+    # webview.start() 不会返回，看门狗的浏览器回退永远不会执行。
+    with _lock:
+        _quitting = True
+    try:
+        window.destroy()
+    except Exception:
+        pass
 
 
 # 启动失败页：后端一直起不来（端口被占用 / 数据库服务失败）时替换启动页，
@@ -220,24 +331,42 @@ def show_boot_error(message: str) -> bool:
 
 
 def start(debug: bool = False) -> None:
+    global _start_failure
     import webview
 
-    try:
-        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
+    _start_failure = None
+    profile_dir = _resolve_profile_dir()
+    if profile_dir != PROFILE_DIR:
+        print(
+            f"[desktop] 安装目录下的 WebView2 用户数据目录不可写，已改用：{profile_dir}",
+            flush=True,
+        )
 
     kwargs = {}
     if ICON.exists():
         kwargs["icon"] = str(ICON)
 
-    webview.start(
-        gui="edgechromium",
-        debug=debug,
-        private_mode=False,
-        storage_path=str(PROFILE_DIR),
-        **kwargs,
-    )
+    # 必须在 webview.start 前挂上：初始化失败的错误可能在 start 刚进入 GUI 循环时就产生。
+    init_error_handler = _WebViewInitErrorHandler()
+    pywebview_logger = logging.getLogger("pywebview")
+    pywebview_logger.addHandler(init_error_handler)
+    try:
+        webview.start(
+            gui="edgechromium",
+            debug=debug,
+            private_mode=False,
+            storage_path=str(profile_dir),
+            func=_watch_first_load,
+            **kwargs,
+        )
+    finally:
+        pywebview_logger.removeHandler(init_error_handler)
+
+    reason = _start_failure
+    if reason:
+        # 从 webview.start() 正常返回后抛给调用方：tray.py / run.py / lite 的
+        # 现有 except 分支会继续执行「等后端就绪 → 打开默认浏览器」，而不是留黑窗。
+        raise WindowStartFailed(reason)
 
 
 def current_url() -> str:
