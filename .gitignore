@@ -8,6 +8,7 @@ venv/
 # 敏感配置（本地保留，不入库）
 .env
 configs/*.json
+configs
 
 # 会话快照（用户数据，本地保留，不入库）
 snapshots/

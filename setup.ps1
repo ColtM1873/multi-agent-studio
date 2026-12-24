@@ -41,7 +41,7 @@ function New-StudioDesktopShortcut {
     if ([string]::IsNullOrWhiteSpace($desktop)) {
         throw '当前用户没有可用的桌面目录'
     }
-    $lnkPath = Join-Path $desktop 'MultiAgent Studio.lnk'
+    $lnkPath = Join-Path $desktop 'Multi Agent Studio.lnk'
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($lnkPath)
     $shortcut.TargetPath = $exePath
@@ -133,7 +133,7 @@ function Start-ElevatedSetupChild {
         } catch {
             Write-Host ''
             Write-Host "       [警告] 创建桌面快捷方式失败：$($_.Exception.Message)"
-            Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「MultiAgent Studio」。"
+            Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「Multi Agent Studio」。"
             return 1
         }
     }
@@ -141,14 +141,14 @@ function Start-ElevatedSetupChild {
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $exeName)) {
         # 同一账户提权：管理员安装进程通常已直接创建好；若没建成（例如 COM 失败），这里补建
         $desktop = [Environment]::GetFolderPath('Desktop')
-        $lnkPath = if ($desktop) { Join-Path $desktop 'MultiAgent Studio.lnk' } else { '' }
+        $lnkPath = if ($desktop) { Join-Path $desktop 'Multi Agent Studio.lnk' } else { '' }
         if (-not $lnkPath -or -not (Test-Path -LiteralPath $lnkPath)) {
             try {
                 $lnkPath = New-StudioDesktopShortcut -ExeName $exeName
             } catch {
                 Write-Host ''
                 Write-Host "       [警告] 创建桌面快捷方式失败：$($_.Exception.Message)"
-                Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「MultiAgent Studio」。"
+                Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「Multi Agent Studio」。"
                 return 1
             }
         }
@@ -910,7 +910,7 @@ if ($sameUser) {
         Write-Host "       已创建桌面快捷方式：$lnkPath"
     } catch {
         Write-Host "       [警告] 创建桌面快捷方式失败：$($_.Exception.Message)"
-        Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「MultiAgent Studio」。"
+        Write-Host "             可手动右键 $exeName → 发送到 → 桌面快捷方式，并重命名为「Multi Agent Studio」。"
     }
 } else {
     Write-Host '       提权后的账户与提权前登录用户不同：'
@@ -930,7 +930,7 @@ Write-Host '================================================'
 Write-Host "  安装完成！已生成 $exeName（$selectedLabel）。"
 if ($sameUser) {
     if ($shortcutCreated) {
-        Write-Host '  桌面快捷方式「MultiAgent Studio」已创建。'
+        Write-Host '  桌面快捷方式「Multi Agent Studio」已创建。'
         Write-Host '  现在双击它即可启动。'
     } else {
         Write-Host '  桌面快捷方式创建失败，请按上方提示手动创建。'
